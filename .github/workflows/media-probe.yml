@@ -2,7 +2,7 @@ name: Media boundary probe
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-24.04, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.90.0
@@ -29,7 +29,7 @@ jobs:
           components: clippy
       - name: Native build prerequisites (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libclang-dev
+        run: sudo apt-get update && sudo apt-get install -y clang-18 libclang-18-dev
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
       - uses: msys2/setup-msys2@v2
@@ -65,6 +65,13 @@ jobs:
           with open(os.environ['GITHUB_PATH'], 'a') as f:
               f.write(str(prefix / 'bin') + '\n')
           PY
+      - name: Select supported bindgen toolchain (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          echo "LIBCLANG_PATH=/usr/lib/llvm-18/lib" >> "$GITHUB_ENV"
+          echo "CLANG_PATH=/usr/bin/clang-18" >> "$GITHUB_ENV"
+          /usr/bin/clang-18 --version
       - name: Select libclang (macOS)
         if: runner.os == 'macOS'
         shell: bash
@@ -72,7 +79,12 @@ jobs:
       - name: Select libclang (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: '"LIBCLANG_PATH=C:/Program Files/LLVM/bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append'
+        run: |
+          "LIBCLANG_PATH=C:/Program Files/LLVM/bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CLANG_PATH=C:/Program Files/LLVM/bin/clang.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $linker = Join-Path $env:VCToolsInstallDir 'bin/Hostx64/x64/link.exe'
+          if (!(Test-Path $linker)) { throw "MSVC linker missing: $linker" }
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linker" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --locked -p lavacat-media-probe --all-features
       - run: cargo clippy --locked -p lavacat-media-probe --all-targets --all-features -- -D warnings

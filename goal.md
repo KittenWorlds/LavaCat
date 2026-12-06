@@ -17,3 +17,7 @@ Exit criteria:
   deny/about (including the optional native graph), native provenance artifacts.
 - Architecture review of source/API boundaries; no WPT claim for this tool.
 - Non-draft PR with all relevant checks green and mergeable status verified.
+
+CI uncovered RUSTSEC-2026-0592 in the existing url 2.5.8 lock. Fix with
+url >=2.5.9, bump network to 0.1.7, test the upstream URL Standard origin
+vectors (including deep nesting), regenerate notices and rerun safety gates.

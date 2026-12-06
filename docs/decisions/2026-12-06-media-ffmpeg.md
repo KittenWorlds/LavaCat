@@ -56,7 +56,13 @@ The script disables autodetection, protocols, networking, programs, GPL,
 nonfree and version3, enables shared libraries and only the selected
 containers/codecs. Disabling x86 assembly avoids a nasm bootstrap requirement
 for M0; **these builds are not performance measurements or release binaries**.
-Linux/macOS use the native C toolchain; Windows uses MSVC from an MSYS2 build
+The Linux native probe uses Ubuntu 24.04 with explicit clang/libclang 18
+for binding generation. Ubuntu 26.04's libclang 21 produced opaque format/
+bitstream structures with rusty_ffmpeg0.16.7/bindgen0.71.1 in the initial CI;
+this records the observed incompatibility, without assigning an unproven root
+cause or patching third-party FFI. Newer generators need a separate matrix
+check. Linux/macOS use the native C toolchain; Windows explicitly selects the MSVC linker (avoiding Git/MSYS GNU `link.exe`
+shadowing) and uses MSVC from an MSYS2 build
 shell and links the resulting import libraries into a native MSVC Rust binary.
 `FFMPEG_LIBS_DIR`, `FFMPEG_INCLUDE_DIR` and `FFMPEG_LINK_MODE=dynamic` select
 only the provisioned prefix (Windows import .lib files install beside DLLs
