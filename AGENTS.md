@@ -257,3 +257,15 @@ tests (explicitly run by CI on Linux/macOS/Windows). `snapshot`/`protocol` are
 shared private wire modules. Existing window behavior is unchanged; migrating
 its painting/input path is still required before issue #4 can be closed.
 See `docs/decisions/2026-11-15-jsrunner-process-prototype.md`.
+
+## Media boundary development probe (issue #23 M0, 2026-12-06)
+
+`tools/media-probe` is a non-facade workspace tool (`lavacat-media-probe`), not
+a production playback capability. Its default is empty; `ffmpeg` gates the native
+probe module and executable (`required-features`). All local code forbids unsafe.
+No product default feature changes. `decode` becomes a default production
+capability when M1 lands; the test tool is not an exception for product features.
+Native three-platform checks are in `.github/workflows/media-probe.yml`; root
+deny/about must cover the all-features dependency graph. See
+`docs/decisions/2026-12-06-media-ffmpeg.md` and
+`docs/media-native-dependencies.md`. Media M1–M5 and issue #23 remain open.

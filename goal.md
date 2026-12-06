@@ -1,22 +1,19 @@
-# 2026-11-15 — Open issue follow-up
+# 2026-12-06 — Issue #23 M0: verified FFmpeg boundary
 
-Branch: `fix/open-issues-scroll-performance`, base: `22bdf71`.
+Scope: prerequisite ADR/provisioning probes, not media playback. Keep #23 open
+for M1–M5. An ordinary reviewable PR is the delivery; do not merge unrelated PRs.
+PR #16 cannot be identified in LavaCat/MapleScenary; request its exact URL.
 
-| Item | Implementation / exit criteria |
-| --- | --- |
-| #12 | Explicit line-height in six container tests; restore macOS to ordinary CI matrix; require native macOS pass. |
-| #9.2 | Existing id/class/tag rule buckets independently compared with full scan; preserve matching semantics. |
-| #9.3 | Bounded width-independent shaping/metrics cache; text/style/font-registration invalidation and cold-result equivalence tests. |
-| #9.1 | Bounded immutable CPU page tiles; generation/width invalidation, fractional fallback, page/canvas/chrome separation, rich pixel regression and benchmark smoke. |
-| #4 (prototype milestone) | Child-owned DOM/QuickJS/layout, engine-independent controller, safe shared-memory archive view, bounded DOM IR checkpoints, deadline/health/recovery/handoff rollback. Existing window path migration and full PRD completion remain out of this milestone; keep issue open. |
-| #16 | Explicitly excluded from this repository's version control by its issue; no independent IPC middleware added. |
+Exit criteria:
 
-Validation: check/test/clippy/fmt, MSRV 1.90, feature-only builds, license/advisory
-checks, generated dependency notices, independent architecture review, native
-Linux/macOS/Windows process tests in CI. Native socket IPC cannot run inside the
-local Work container (AF_UNIX SOCK_SEQPACKET returns EPERM); no local pass is
-claimed for those tests. Manual visual acceptance is recorded separately from
-automated pixel comparisons.
-
-Delivery: push commits to the original repository's branch and open one ordinary
-(non-draft) PR. Verify required checks and mergeability before reporting ready.
+- Choose a whitelist-compatible binding and explicit dynamic LGPL build strategy;
+  document native ownership/Send/callback failure boundaries and native notices.
+- Register the development tool in the workspace. Keep facade unsafe/default
+  policy intact; do not introduce a dormant product media implementation.
+- Fail closed on GPL/nonfree/version3, ABI mismatch, network/protocol-enabled
+  builds; validate custom AVIO EOF/seek and malformed/container-rejected input.
+- Pin source/digest; provide native Linux/macOS/Windows check/test/smoke CI.
+- Default/no-default feature checks; format/Clippy; root regression CI,
+  deny/about (including the optional native graph), native provenance artifacts.
+- Architecture review of source/API boundaries; no WPT claim for this tool.
+- Non-draft PR with all relevant checks green and mergeable status verified.

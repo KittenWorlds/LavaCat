@@ -92,7 +92,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
-      - run: cargo deny check
+      - run: cargo deny --all-features check
 
   # ---------- 第三方依赖许可证清单（cargo-about）----------
   about:
@@ -106,8 +106,8 @@ jobs:
           tool: cargo-about
       - name: Generate license texts and attribution notes
         run: |
-          cargo about generate --format json -o /tmp/lavacat-about.json
-          cargo about generate about.hbs -o docs/dependencies.html
+          cargo about generate --all-features --format json -o /tmp/lavacat-about.json
+          cargo about generate --all-features about.hbs -o docs/dependencies.html
           python tools/licenses/inject-notes.py /tmp/lavacat-about.json docs/dependencies.html
       - uses: actions/upload-artifact@v4
         with:
