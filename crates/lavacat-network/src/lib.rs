@@ -909,3 +909,36 @@ mod resolve_tests {
         assert_eq!(base.join("").expect("join").as_str(), "about:blank");
     }
 }
+
+#[cfg(all(test, feature = "resolve"))]
+mod blob_origin_regression {
+    #[test]
+    fn deeply_nested_blob_origin_does_not_recurse() {
+        let input = format!("{}https://example.test/id", "blob:".repeat(10_000));
+        let parsed = super::Url::parse(&input).unwrap();
+        assert_eq!(parsed.inner.origin().ascii_serialization(), "null");
+    }
+
+    /// URL Standard origin algorithm, blob branch; RUSTSEC-2026-0592.
+    #[test]
+    fn nested_and_non_http_blob_origins_are_opaque() {
+        for input in [
+            "blob:blob:https://example.test/id",
+            "blob:ws://example.test/id",
+            "blob:wss://example.test/id",
+            "blob:ftp://example.test/id",
+        ] {
+            let parsed = super::Url::parse(input).unwrap();
+            assert_eq!(
+                parsed.inner.origin().ascii_serialization(),
+                "null",
+                "{input}"
+            );
+        }
+        let parsed = super::Url::parse("blob:https://example.test/id").unwrap();
+        assert_eq!(
+            parsed.inner.origin().ascii_serialization(),
+            "https://example.test"
+        );
+    }
+}

@@ -24,7 +24,7 @@ goal.md，任务与退出条件以卡片为准。分层依据见
 ## 1. 「完整内核」基准（DoD，验收口径）
 
 以「静态页面完整渲染 + 页面可编程 + 用户可交互 + 导航可信 + 性能达标 +
-工程达标」为完成口径。六项全部满足即视为内核完整；超出部分进 §6 远期
+工程达标」为完成口径。下表全部满足即视为内核完整；超出部分进 §6 远期
 评估，要扩基准先改本表。
 
 | # | 基准项 | 达成判据 | 覆盖轮次 |
@@ -35,6 +35,15 @@ goal.md，任务与退出条件以卡片为准。分层依据见
 | 4 | 导航可信 | WHATWG URL、字符编码探测、重定向、HTTP 缓存、Cookie（可选）、会话历史（已有）、错误页 | K3 |
 | 5 | 性能达标 | 滚动光栅 O(视口)（bench 门槛见 K9）、GPU 后端可启用 | K9 / K12 |
 | 6 | 工程达标 | 覆盖率 ≥ 80%、check / test / clippy / fmt / deny / about 全绿、新依赖有 ADR、WPT 子集入 CI | X2 + 各轮 |
+
+媒体轨道（issue #23，新增完成口径，尚未实现）：
+
+| # | 基准项 | 达成判据 | 覆盖轮次 |
+| --- | --- | --- | --- |
+| 7 | 媒体可播放 | MP4/WebM/Ogg；video/audio 播放/暂停/seek/EOF/error；比例正确、音频输出与 A/V 同步；JS API/Promise；预算、取消、Range 与降级 | 媒体 M0 → M1 → M2 → M3 → M4 → M5 |
+
+M0 的 ADR/原生探针只是媒体实现前置条件，不能单独达成本项。参见
+[FFmpeg 决策](../decisions/2026-12-06-media-ffmpeg.md)。
 
 ## 2. 泳道与并行结构
 
@@ -351,9 +360,11 @@ baseline 组、float 逻辑值 inline-start / inline-end。规模：小–中。
 
 ## 6. 远期评估（明确不在本基准内）
 
-SVG、iframe、GIF / 视频动图推进、Web Animations / transitions、
+SVG、iframe、GIF 动图推进、Web Animations / transitions、
 contenteditable、无障碍树、多进程 / 沙箱、WebGL / WebGPU、Storage /
 Service Worker、多标签 UI。这些不是 §1 DoD 的组成部分；要纳入先改 §1。
+
+视频/音频从远期清单迁入 issue #23 媒体轨道及 §1 第 7 项；M0–M5 仍需逐项验收。
 
 ## 7. 执行纪律
 

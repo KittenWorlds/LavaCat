@@ -2,6 +2,7 @@
 # LavaCat workspace（MusKitty 不造轮子分支）。
 # 分层与 crate 选型见 docs/decisions/2026-10-01-crate-selection.md
 members = [
+    "tools/media-probe",
     "crates/lavacat-dom",
     "crates/lavacat-jsrunner",
     "crates/lavacat-jsrt-rquickjs",
