@@ -12,9 +12,9 @@
 //! [`ReqwestFetcher`] 持有上游 client，[`Url`] 包住 `url::Url`，解码入口以
 //! [`DecodedDocument`] 输出文本，对外只暴露本 crate 的类型。
 //!
-//! **Feature**：能力按四个 feature 拆分，默认全开——`fetch`（reqwest 抓取后端与
+//! **Feature**：能力按五个 feature 拆分，默认全开——`fetch`（reqwest 抓取后端与
 //! trait / 请求 / 响应类型）、`resolve`（`url` 直依赖，不拉 reqwest）、`decode`
-//! （encoding_rs 编码探测与解码）、`cache`（内存 HTTP 缓存，隐含 `fetch`）。
+//! （encoding_rs 编码探测与解码）、`cache`（内存 HTTP 缓存）和 `range`（有界分段读取）。
 
 #![forbid(unsafe_code)]
 
@@ -75,6 +75,17 @@ pub trait NetworkFetcher: Send + Sync {
     ///
     /// URL 非法、连接失败或超时时返回 [`NetworkError`]。
     fn fetch(&self, request: &Request) -> Result<Response, NetworkError>;
+
+    /// Read a bounded single byte range (RFC 9110 §14). Backends must enforce
+    /// the limit while reading. An unbounded `fetch` is never a safe fallback.
+    #[cfg(feature = "range")]
+    fn fetch_range(
+        &self,
+        _request: &RangeRequest<'_>,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<RangeResponse, RangeError> {
+        Err(RangeError::Unsupported)
+    }
 }
 
 /// 抓取错误。
@@ -245,6 +256,15 @@ impl ReqwestFetcher {
 
 #[cfg(feature = "fetch")]
 impl NetworkFetcher for ReqwestFetcher {
+    #[cfg(feature = "range")]
+    fn fetch_range(
+        &self,
+        request: &RangeRequest<'_>,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<RangeResponse, RangeError> {
+        range::get(self, request, cancel)
+    }
+
     fn fetch(&self, request: &Request) -> Result<Response, NetworkError> {
         // URL 先自行解析：区分 InvalidUrl 与传输错误；
         // url crate 能解析任意协议，支持的协议在这里限定
@@ -301,6 +321,11 @@ fn map_request_error(error: reqwest::Error) -> NetworkError {
         NetworkError::Transport
     }
 }
+
+#[cfg(feature = "range")]
+mod range;
+#[cfg(feature = "range")]
+pub use range::{RangeError, RangeRequest, RangeResponse};
 
 #[cfg(feature = "decode")]
 mod decode;

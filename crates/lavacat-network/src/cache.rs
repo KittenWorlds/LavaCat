@@ -136,7 +136,24 @@ enum Action {
 }
 
 impl<F: NetworkFetcher> NetworkFetcher for CachedFetcher<F> {
+    #[cfg(feature = "range")]
+    fn fetch_range(
+        &self,
+        request: &crate::RangeRequest<'_>,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<crate::RangeResponse, crate::RangeError> {
+        self.inner.fetch_range(request, cancel)
+    }
+
     fn fetch(&self, request: &Request) -> Result<Response, NetworkError> {
+        // RFC 9111 §3.3: the whole-response cache cannot assemble byte ranges.
+        if request
+            .headers
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case("range"))
+        {
+            return self.inner.fetch(request);
+        }
         let key = (request.method, request.url.clone());
         // 决策阶段持锁、网络阶段不持锁：抓取可能阻塞整请求时长，
         // 持锁跨网络会串行化所有并发抓取。
@@ -589,6 +606,33 @@ mod tests {
         let miss = get_with_ua(&fetcher, &url, "agent-b");
         assert_eq!(miss.body, b"ua-body");
         assert_eq!(server.requests().len(), 2); // 不同 UA：未命中
+        server.join();
+    }
+
+    #[test]
+    fn range_cannot_reuse_or_poison_a_fresh_whole_representation() {
+        let server = Server::start(2, |index, _| {
+            if index == 0 {
+                respond(200, "OK", &[("Cache-Control", "max-age=60")], b"abcd")
+            } else {
+                respond(
+                    206,
+                    "Partial Content",
+                    &[("Content-Range", "bytes 1-2/4")],
+                    b"bc",
+                )
+            }
+        });
+        let fetcher = fetcher();
+        let url = server.base().to_owned();
+        assert_eq!(get(&fetcher, &url).body, b"abcd");
+        let request = Request {
+            url: url.clone(),
+            method: Method::Get,
+            headers: vec![("rAnGe".into(), "bytes=1-2".into())],
+        };
+        assert_eq!(fetcher.fetch(&request).unwrap().body, b"bc");
+        assert_eq!(get(&fetcher, &url).body, b"abcd");
         server.join();
     }
 
