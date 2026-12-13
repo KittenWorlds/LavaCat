@@ -121,6 +121,12 @@ impl MediaSession {
         self.control();
     }
 
+    /// HTML §4.8.11.8. At the end of a looping resource seek to the start
+    /// without stopping the clock permanently or emitting an ended event.
+    pub fn set_loop(&mut self, looped: bool) {
+        self.presentation.looped = looped;
+    }
+
     /// Set linear volume, or 0 while muted.
     pub fn set_gain(&mut self, gain: f32) {
         self.presentation.gain = gain;
@@ -154,9 +160,13 @@ impl MediaSession {
                 p.receive(output, now);
             }
         }
+        let generation = p.generation;
         let result = p.present(now);
+        let rewound = generation != p.generation;
         if p.state.error.is_some() {
             self.pump.take();
+        } else if rewound {
+            self.control();
         }
         result
     }
@@ -173,6 +183,7 @@ struct Presentation {
     gain: f32,
     eof: bool,
     loaded: bool,
+    looped: bool,
     playing: bool,
     last: Option<Instant>,
     notified: f64,
@@ -193,6 +204,7 @@ impl Presentation {
             gain: 1.,
             eof: false,
             loaded: false,
+            looped: false,
             playing: false,
             last: None,
             notified: 0.,
@@ -410,7 +422,9 @@ impl Presentation {
                     self.emit("timeupdate");
                     self.emit("waiting");
                 }
-                if at_end && !self.state.ended {
+                if at_end && self.looped && !self.state.paused {
+                    self.seek(0.);
+                } else if at_end && !self.state.ended {
                     self.state.ended = true;
                     self.emit("timeupdate");
                     self.run(false, now);

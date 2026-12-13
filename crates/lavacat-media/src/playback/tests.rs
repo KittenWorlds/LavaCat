@@ -294,3 +294,25 @@ fn seeking_before_metadata_clamps_at_end_and_bad_input_emits_one_error() {
     assert_eq!(p.state.error, Some(MediaError::Decode));
     assert!(p.present(now).events.is_empty());
 }
+
+#[test]
+fn looping_rewinds_without_pausing_or_firing_ended() {
+    let mut p = Presentation::new(|| None);
+    p.looped = true;
+    let start = Instant::now();
+    p.receive(Output::Metadata(0, metadata()), start);
+    p.receive(Output::Frame(0, video(0.)), start);
+    p.play();
+    p.present(start);
+    let end = start + Duration::from_secs(60);
+    p.receive(Output::Eof(0), end);
+    p.advance(end);
+    let update = p.present(end);
+    assert!(names(&update).contains(&"seeking"));
+    assert!(!names(&update).contains(&"ended"));
+    assert!(!names(&update).contains(&"pause"));
+    assert!(p.state.seeking && !p.state.paused);
+    assert_eq!(p.generation, 1);
+    assert_eq!(p.state.current_time, 0.);
+    assert!(update.next.is_some());
+}
