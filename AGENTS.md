@@ -233,6 +233,7 @@ LavaCat/                                # 主仓库 (KittenWorlds/LavaCat)，wor
 | | `ctap-hid` | CTAP2 over USB HID（桌面平台，隐含 `client`） | ✅ |
 | | `test-authenticator` | 仅测试用虚拟 ES256 认证器（隐含 `client`） | ❌ |
 | lavacat-media | `decode` | 帧模型、解码接口和独立进程客户端 | ✅ |
+| | `playback` | 代次隔离、媒体事件与有界解码线程（隐含 `decode`） | ✅ |
 | | `audio-output` | CPAL 设备、SPSC 缓冲与采样时钟（隐含 `decode`） | ✅ |
 | | `test-sink` | 测试专用的虚拟音频时钟（隐含 `decode`） | ❌ |
 | | `http-source` | 固定窗口 Range 读取（隐含 `decode`） | ✅ |

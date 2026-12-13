@@ -24,3 +24,8 @@ pub use audio_output::CpalAudioSink;
 mod test_sink;
 #[cfg(any(feature = "test-sink", all(test, feature = "decode")))]
 pub use test_sink::NoopAudioSink;
+
+#[cfg(feature = "playback")]
+mod playback;
+#[cfg(feature = "playback")]
+pub use playback::{MediaSession, MediaState, MediaTransition, MediaUpdate};
