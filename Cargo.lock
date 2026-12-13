@@ -1976,6 +1976,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lavacat-media"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "lavacat-network",
+ "postcard",
+ "serde",
+]
+
+[[package]]
 name = "lavacat-media-probe"
 version = "0.1.0"
 dependencies = [

@@ -98,6 +98,7 @@ LavaCat/                                # 主仓库 (KittenWorlds/LavaCat)，wor
 │   ├── lavacat-paint/                  #   vello_cpu + vello_hybrid 双后端封装（隔离渲染线程）
 │   ├── lavacat-webauthn-native/       #   Windows WebAuthn FFI 适配层
 │   ├── lavacat-webauthn/              #   WebAuthn 客户端和认证器
+│   ├── lavacat-media/                  #   有界媒体源与独立解码进程客户端
 │   ├── lavacat-network/                #   reqwest 封装（NetworkFetcher trait）
 │   └── lavacat-chrome/                 #   winit 窗口 + 地址栏 + 导航
 ├── tools/
@@ -231,6 +232,8 @@ LavaCat/                                # 主仓库 (KittenWorlds/LavaCat)，wor
 | | `platform-windows` | Windows Hello（Windows，独立 native 适配，隐含 `client`） | ✅ |
 | | `ctap-hid` | CTAP2 over USB HID（桌面平台，隐含 `client`） | ✅ |
 | | `test-authenticator` | 仅测试用虚拟 ES256 认证器（隐含 `client`） | ❌ |
+| lavacat-media | `decode` | 帧模型、解码接口和独立进程客户端 | ✅ |
+| | `http-source` | 固定窗口 Range 读取（隐含 `decode`） | ✅ |
 | lavacat-network | `fetch` | `ReqwestFetcher` / `NetworkFetcher` | ✅ |
 | | `resolve` | `resolve` 相对 URL 解析（WHATWG basic URL，`url` crate 直依赖） | ✅ |
 | | `decode` | `decode_document` 四层字符编码探测（`encoding_rs`） | ✅ |
@@ -272,7 +275,13 @@ shared private wire modules. Existing window behavior is unchanged; migrating
 its painting/input path is still required before issue #4 can be closed.
 See `docs/decisions/2026-11-15-jsrunner-process-prototype.md`.
 
-## Media boundary development probe (issue #23 M0, 2026-12-06)
+## Media boundary (issue #23)
+
+`lavacat-media` is an unsafe-free facade. Default `decode` opens the installed
+sibling decoder via private pipes. The native worker never receives a URL.
+See [transport and dependency decisions](docs/decisions/2026-12-13-media-worker.md).
+
+### Original development probe (M0, 2026-12-06)
 
 `tools/media-probe` is a non-facade workspace tool (`lavacat-media-probe`), not
 a production playback capability. Its default is empty; `ffmpeg` gates the native

@@ -12,6 +12,7 @@ members = [
     "crates/lavacat-text",
     "crates/lavacat-paint",
     "crates/lavacat-network",
+    "crates/lavacat-media",
     "crates/lavacat-webauthn",
     "crates/lavacat-webauthn-native",
     "crates/lavacat-chrome",
