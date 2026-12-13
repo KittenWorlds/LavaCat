@@ -15,6 +15,7 @@ members = [
     "crates/lavacat-media",
     "crates/lavacat-webauthn",
     "crates/lavacat-webauthn-native",
+    "crates/lavacat-page",
     "crates/lavacat-chrome",
 ]
 

@@ -1,6 +1,6 @@
 [package]
 name = "lavacat-jsrunner"
-version = "0.1.0"
+version = "0.1.1"
 description = "Opt-in isolated JsRunner process and validated shared layout snapshots"
 edition.workspace = true
 license.workspace = true
@@ -12,13 +12,13 @@ default = ["controller", "quickjs"]
 controller = []
 # Native OS IPC integration tests; CI enables this explicitly on all platforms.
 process-tests = ["controller", "quickjs"]
-quickjs = ["dep:lavacat-chrome", "dep:lavacat-html", "dep:lavacat-dom", "dep:lavacat-css", "dep:lavacat-layout", "dep:lavacat-text"]
+quickjs = ["dep:lavacat-page", "dep:lavacat-html", "dep:lavacat-dom", "dep:lavacat-css", "dep:lavacat-layout", "dep:lavacat-text"]
 
 [dependencies]
 ipc-channel = "0.23.1"
 rkyv = { version = "0.8.18", features = ["unaligned", "little_endian", "pointer_width_32"] }
 serde = { version = "1", features = ["derive"] }
-lavacat-chrome = { path = "../lavacat-chrome", version = "0.1.37", default-features = false, features = ["pipeline", "script"], optional = true }
+lavacat-page = { path = "../lavacat-page", version = "0.1.0", default-features = false, features = ["pipeline", "script"], optional = true }
 lavacat-html = { path = "../lavacat-html", version = "0.1.6", optional = true }
 lavacat-dom = { path = "../lavacat-dom", version = "0.1.6", optional = true }
 lavacat-css = { path = "../lavacat-css", version = "0.1.19", optional = true }

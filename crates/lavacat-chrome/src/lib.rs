@@ -34,13 +34,13 @@ pub mod bench;
 #[cfg(feature = "history")]
 pub mod history;
 #[cfg(feature = "pipeline")]
-pub mod pipeline;
+pub use lavacat_page::pipeline;
 #[cfg(feature = "render")]
 pub mod render;
 #[cfg(feature = "resources")]
-pub mod resources;
+pub use lavacat_page::resources;
 #[cfg(feature = "script")]
-pub mod script;
+pub use lavacat_page::script;
 #[cfg(feature = "scrollbar")]
 pub mod scrollbar;
 #[cfg(feature = "selection")]

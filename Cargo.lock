@@ -1969,16 +1969,16 @@ dependencies = [
 
 [[package]]
 name = "lavacat-chrome"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "arboard",
  "image",
  "lavacat-css",
  "lavacat-dom",
  "lavacat-html",
- "lavacat-jsrt-rquickjs",
  "lavacat-layout",
  "lavacat-network",
+ "lavacat-page",
  "lavacat-paint",
  "lavacat-text",
  "lavacat-webauthn",
@@ -2021,14 +2021,14 @@ dependencies = [
 
 [[package]]
 name = "lavacat-jsrunner"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ipc-channel",
- "lavacat-chrome",
  "lavacat-css",
  "lavacat-dom",
  "lavacat-html",
  "lavacat-layout",
+ "lavacat-page",
  "lavacat-text",
  "rkyv",
  "serde",
@@ -2074,6 +2074,21 @@ dependencies = [
  "encoding_rs",
  "reqwest",
  "url",
+]
+
+[[package]]
+name = "lavacat-page"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "lavacat-css",
+ "lavacat-dom",
+ "lavacat-html",
+ "lavacat-jsrt-rquickjs",
+ "lavacat-layout",
+ "lavacat-network",
+ "lavacat-paint",
+ "lavacat-text",
 ]
 
 [[package]]

@@ -2,12 +2,12 @@ use crate::protocol::{Bootstrap, DomNode, DomSnapshot, Request, Response};
 use crate::snapshot::{LayoutNode, LayoutSnapshot};
 use crate::{ABI_VERSION, MAX_SNAPSHOT_BYTES, RunnerError, error};
 use ipc_channel::ipc::{IpcOneShotServer, IpcSharedMemory};
-use lavacat_chrome::{pipeline, script::ScriptSession};
 use lavacat_css::{MediaViewport, Stylesheet};
 use lavacat_dom::{
     Attribute, Document, DocumentTypeData, ElementData, Event, Namespace, NodeId, NodeKind,
     ProcessingInstructionData, QuirksMode,
 };
+use lavacat_page::{pipeline, script::ScriptSession};
 use std::{cell::RefCell, io::Write, rc::Rc};
 
 pub(crate) fn serve() -> Result<(), RunnerError> {
