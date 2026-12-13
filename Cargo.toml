@@ -6,6 +6,7 @@ members = [
     "crates/lavacat-dom",
     "crates/lavacat-jsrunner",
     "crates/lavacat-jsrt-rquickjs",
+    "crates/lavacat-jsrt-boa",
     "crates/lavacat-html",
     "crates/lavacat-css",
     "crates/lavacat-layout",
