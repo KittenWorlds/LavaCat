@@ -14,7 +14,7 @@ default = []
 ffmpeg = ["dep:rsmpeg", "dep:lavacat-media"]
 
 [dependencies]
-lavacat-media = { path = "../../crates/lavacat-media", default-features = false, features = ["decode"], optional = true }
+lavacat-media = { path = "../../crates/lavacat-media", version = "0.1.0", default-features = false, features = ["decode"], optional = true }
 rsmpeg = { version = "=0.18.0", optional = true, default-features = false, features = ["ffmpeg8", "link_system_ffmpeg"] }
 
 [[bin]]

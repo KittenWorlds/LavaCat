@@ -78,6 +78,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
+      - name: Media clocks and bounded sources
+        run: cargo test --locked -p lavacat-media --all-features
+      - name: Exercise CPAL with an ALSA null device
+        if: runner.os == 'Linux'
+        run: |
+          echo 'pcm.!default {type null}' > "$RUNNER_TEMP/lavacat-alsa.conf"
+          ALSA_CONFIG_PATH="$RUNNER_TEMP/lavacat-alsa.conf" cargo test --locked -p lavacat-media device_consumes_pcm -- --ignored
       - name: WebAuthn, mock HID and ES256 vectors
         run: |
           cargo test --locked -p lavacat-webauthn --all-features

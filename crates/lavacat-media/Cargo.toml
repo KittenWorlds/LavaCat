@@ -1,19 +1,24 @@
 [package]
 name = "lavacat-media"
 description = "Bounded media sources, decoder process and HTML playback clock"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["decode", "http-source"]
+default = ["decode", "http-source", "audio-output"]
 decode = ["dep:serde", "dep:postcard", "dep:bytemuck"]
 http-source = ["decode", "dep:lavacat-network"]
+audio-output = ["decode", "dep:cpal", "dep:ringbuf"]
+# Simulated device for deterministic headless timing tests.
+test-sink = ["decode"]
 
 [dependencies]
-lavacat-network = { path = "../lavacat-network", default-features = false, features = ["range"], optional = true }
+cpal = { version = "0.18.2", default-features = false, optional = true }
+ringbuf = { version = "0.6", optional = true }
+lavacat-network = { path = "../lavacat-network", version = "0.1.8", default-features = false, features = ["range"], optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 postcard = { version = "1.1.3", default-features = false, optional = true }
 bytemuck = { version = "1.25", default-features = false, optional = true }
