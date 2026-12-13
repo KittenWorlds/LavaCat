@@ -18,10 +18,12 @@ fn main() {
         let mut decoder =
             WorkerDecoder::open_at(Path::new(&worker), source, Default::default()).unwrap();
         let mut count = 0;
+        let mut raster = std::time::Duration::ZERO;
         while let Some(frame) = decoder.next_frame().unwrap() {
             let DecodedFrame::Video(frame) = frame else {
                 continue;
             };
+            let raster_start = Instant::now();
             let size = Size {
                 width: frame.width,
                 height: frame.height,
@@ -39,10 +41,17 @@ fn main() {
                 images: vec![Arc::new(picture)],
             };
             std::hint::black_box(render.render(scene, size).unwrap());
+            raster += raster_start.elapsed();
             count += 1;
         }
         assert_eq!(count, 90);
-        times.push(count as f64 / start.elapsed().as_secs_f64());
+        let elapsed = start.elapsed();
+        times.push(count as f64 / elapsed.as_secs_f64());
+        println!(
+            "mean ms/frame: open + decode + IPC {:.2}, raster {:.2}",
+            (elapsed - raster).as_secs_f64() * 1000. / count as f64,
+            raster.as_secs_f64() * 1000. / count as f64
+        );
     }
     times.sort_by(f64::total_cmp);
     println!(
