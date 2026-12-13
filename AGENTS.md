@@ -245,6 +245,7 @@ LavaCat/                                # 主仓库 (KittenWorlds/LavaCat)，wor
 | lavacat-page | `pipeline` | 页面 DOM、级联、布局、命中与显示列表 | ✅ |
 | | `resources` | 文档与子资源抓取、图片和字体解码 | ✅ |
 | | `script` | 页面脚本会话与注入钩子（隐含 `pipeline`、`resources`） | ✅ |
+| | `media` | 媒体 URL 选择、海报与视频信箱绘制（隐含 `pipeline`、`resources`） | ✅ |
 | lavacat-chrome | `pipeline` | `pipeline` 导航管线 + `bench` 基准共享支撑（语料/计数器，正文在 `benches/pipeline.rs`，`required-features` 门控） | ✅ |
 | | `resources` | `resources` 子资源抓取与解码编排 | ✅ |
 | | `render` | `render` 渲染隔离线程 | ✅ |

@@ -1,6 +1,6 @@
 [package]
 name = "lavacat-page"
-version = "0.1.0"
+version = "0.1.1"
 description = "Runner-local resource loading, layout, script and display list production"
 edition.workspace = true
 license.workspace = true
@@ -8,12 +8,15 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["pipeline", "resources", "script"]
+default = ["pipeline", "resources", "script", "media"]
 pipeline = ["dep:lavacat-css","dep:lavacat-dom","dep:lavacat-html","dep:lavacat-layout","dep:lavacat-text","dep:lavacat-paint"]
 resources = ["dep:lavacat-css","dep:lavacat-dom","dep:lavacat-html","dep:lavacat-network","dep:lavacat-text","dep:lavacat-paint"]
 script = ["pipeline", "resources", "dep:lavacat-jsrt-rquickjs"]
 
+media = ["pipeline", "resources", "dep:serde"]
+
 [dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
 lavacat-css = { path = "../lavacat-css", version = "0.1.20", optional = true }
 lavacat-dom = { path = "../lavacat-dom", version = "0.1.7", optional = true }
 lavacat-html = { path = "../lavacat-html", version = "0.1.7", optional = true }
