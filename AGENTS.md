@@ -27,6 +27,10 @@ MusKitty 的**不造轮子**分支。MusKitty 从零手写浏览器核心模块�
 
 八层骨架均已有内部实现，管线 network→html→dom→css→layout→paint→chrome 端到端连通（`cargo run -p lavacat-chrome --bin lavacat` 起窗口，地址栏输入 URL 导航，支持滚动与滚动条拖拽、链接点击、悬停光标、地址栏编辑与快捷键、后退/前进/刷新、页面文本选择与复制）。**批次 1 已落地（K1 事件模型 / K2 绘制扩展 / K3 导航网络 / K4 Web 字体，见 [docs/plans/2026-10-31-round-batch1-parallel.md](docs/plans/2026-10-31-round-batch1-parallel.md)）**。**批次 2 已落地（K5 JSRT 选型与最小绑定 / K6 容器滚动与裁剪 / K13 图片格式 + favicon，见 [round 文档](docs/plans/2026-10-31-round-batch2-parallel.md) 与 [执行报告](docs/plans/2026-10-31-round-batch2-execution-report.md)）**。后续深化方向：M3/M4 chrome 正确性小轮（加载竞态 / wgpu error handler）、layout 补齐 table（整轮；grid/定位/多行 flex/float 已由 taffy 落地）、视口裁剪/增量光栅（K9；clip scope 与容器滚动已由 K6 落地）、vello_hybrid GPU 后端接入、表单基线（K10）/bidi（K11）/定位补全（K7）按路线图推进。**性能轮已落地**（H4 整形与断行缓存、M1 图片零拷贝、M5 级联桶索引、M6 resize 合帧与滚动场景缓存、M7 工具带整形缓存、M10/M12 克隆链与畸形输入；基线与实测数字见 [docs/2026-10-25-perf-baseline.md](docs/2026-10-25-perf-baseline.md)，遗留瓶颈：滚动光栅化需视口裁剪/增量光栅，后续大项）。CSS Text 排版细化（justify / text-indent / letter-spacing / word-spacing / tab-size / pre-wrap 悬挂）已落地。分层与 crate 选型见 [docs/decisions/2026-10-01-crate-selection.md](docs/decisions/2026-10-01-crate-selection.md)。
 
+WebAuthn（#22）由 `lavacat-webauthn` 负责。禁止在生产缺设备时启用测试认证器。
+保持 `#![forbid(unsafe_code)]`，测试含 `cargo test -p lavacat-webauthn --all-features`。
+详见 [WebAuthn ADR](docs/decisions/2026-12-13-webauthn.md)。
+
 ## Build & Test Commands
 
 workspace 根目录（`KittenWorlds/LavaCat`）：
@@ -91,6 +95,7 @@ LavaCat/                                # 主仓库 (KittenWorlds/LavaCat)，wor
 │   ├── lavacat-layout/                 #   盒级布局（taffy 接管盒级几何 + 自研 inline）
 │   ├── lavacat-text/                   #   parley + swash + fontique 封装
 │   ├── lavacat-paint/                  #   vello_cpu + vello_hybrid 双后端封装（隔离渲染线程）
+│   ├── lavacat-webauthn/              #   WebAuthn 客户端和认证器
 │   ├── lavacat-network/                #   reqwest 封装（NetworkFetcher trait）
 │   └── lavacat-chrome/                 #   winit 窗口 + 地址栏 + 导航
 ├── tools/
@@ -220,6 +225,8 @@ LavaCat/                                # 主仓库 (KittenWorlds/LavaCat)，wor
 | | `scroll` | `scroll` 滚动容器识别与 scrollable overflow 几何（隐含 `block`） | ✅ |
 | lavacat-paint | `cpu` | `VelloCpuRasterizer` + `decode`（`vello_cpu`/`image`） | ✅ |
 | | `gpu` | 预留：`vello_hybrid`，待 chrome 接入 wgpu surface | ❌ 未实现 |
+| lavacat-webauthn | `client` | WebAuthn 选项、origin/RP 检查、认证器接缝和有界 CBOR/COSE | ✅ |
+| | `test-authenticator` | 仅测试用虚拟 ES256 认证器（隐含 `client`） | ❌ |
 | lavacat-network | `fetch` | `ReqwestFetcher` / `NetworkFetcher` | ✅ |
 | | `resolve` | `resolve` 相对 URL 解析（WHATWG basic URL，`url` crate 直依赖） | ✅ |
 | | `decode` | `decode_document` 四层字符编码探测（`encoding_rs`） | ✅ |
