@@ -176,3 +176,33 @@ fn three_readers_apply_backpressure_and_release_only_after_last_clone() {
     assert!(text(&b).contains("immutable"));
     assert!(text(&d).contains("immutable"));
 }
+
+#[test]
+fn handoff_between_independent_engines_keeps_dom_without_migrating_heap() {
+    let mut runner = controller();
+    runner
+        .create_context("<p id='msg'>initial</p>", "p{line-height:24px}")
+        .unwrap();
+    runner
+        .evaluate("var heap=52; document.getElementById('msg').textContent='from QuickJS';")
+        .unwrap();
+    let original = runner.layout(320., 240.).unwrap();
+    runner
+        .switch_distribution(env!("CARGO_BIN_EXE_lavacat-jsrunner-boa"))
+        .unwrap();
+    assert_eq!(runner.engine(), "boa");
+    runner.evaluate("if(typeof heap!=='undefined')throw Error('leaked'); var e=document.querySelector('#msg'); e.addEventListener('click',()=>e.textContent='from Boa');").unwrap();
+    let loaded = runner.layout(320., 240.).unwrap();
+    let target = loaded
+        .nodes()
+        .find(|n| n.text().contains("from QuickJS"))
+        .unwrap()
+        .identity()
+        .unwrap();
+    runner.dispatch(target, "click").unwrap();
+    assert!(text(&runner.layout(320., 240.).unwrap()).contains("from Boa"));
+    runner.switch_distribution(executable()).unwrap();
+    assert_eq!(runner.engine(), "quickjs-ng");
+    assert!(text(&runner.layout(320., 240.).unwrap()).contains("from Boa"));
+    assert!(text(&original).contains("from QuickJS"));
+}

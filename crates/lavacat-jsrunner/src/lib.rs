@@ -7,8 +7,11 @@
 mod controller;
 mod display;
 mod protocol;
-#[cfg(feature = "quickjs")]
+#[cfg(feature = "service")]
 mod runtime;
+#[cfg(feature = "service")]
+pub use runtime::{RealmFactory, serve};
+
 mod snapshot;
 
 #[cfg(feature = "controller")]
@@ -39,5 +42,18 @@ fn error(value: impl std::fmt::Display) -> RunnerError {
 /// on this thread (WHATWG HTML §8.1.4). Stdout is reserved for bootstrap only.
 #[cfg(feature = "quickjs")]
 pub fn run_quickjs_service() -> Result<(), RunnerError> {
-    runtime::serve()
+    serve("quickjs-ng", quickjs)
+}
+
+#[cfg(feature = "quickjs")]
+fn quickjs(
+    doc: std::rc::Rc<std::cell::RefCell<lavacat_dom::Document>>,
+) -> Result<lavacat_dom::JsrtRuntime, lavacat_dom::JsrtError> {
+    lavacat_jsrt_rquickjs::Jsrt::from_shared(doc).map(lavacat_jsrt_rquickjs::Jsrt::into_runtime)
+}
+
+/// Run a Boa distribution using the same HTML §8.1.4 service and IPC ABI.
+#[cfg(feature = "boa")]
+pub fn run_boa_service() -> Result<(), RunnerError> {
+    serve("boa", |doc| Ok(lavacat_jsrt_boa::runtime(doc)))
 }

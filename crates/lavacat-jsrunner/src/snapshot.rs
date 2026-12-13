@@ -1,5 +1,5 @@
 #![cfg_attr(
-    not(all(feature = "quickjs", feature = "controller")),
+    not(all(feature = "service", feature = "controller")),
     allow(dead_code)
 )]
 use crate::{MAX_SNAPSHOT_BYTES, RunnerError, error};

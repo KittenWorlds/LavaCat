@@ -247,6 +247,11 @@ LavaCat/                                # 主仓库 (KittenWorlds/LavaCat)，wor
 | | `decode` | `decode_document` 四层字符编码探测（`encoding_rs`） | ✅ |
 | | `range` | 有界单段 Range / 206 校验与取消（隐含 `fetch`） | ✅ |
 | | `cache` | `CachedFetcher` 内存级 HTTP 缓存（隐含 `fetch`） | ✅ |
+| lavacat-jsrunner | `controller` | 进程生命周期、检查点和故障检测 | ✅ |
+| | `service` | 子进程的引擎无关服务、DOM IR 与绘制指令发布 | ✅ |
+| | `quickjs` | 独立 QuickJS-NG 可执行程序 | ✅ |
+| | `boa` | 独立 Boa 可执行程序 | ✅ |
+| | `process-tests` | 跨进程、跨引擎和失败路径测试 | ❌ |
 | lavacat-page | `pipeline` | 页面 DOM、级联、布局、命中与显示列表 | ✅ |
 | | `resources` | 文档与子资源抓取、图片和字体解码 | ✅ |
 | | `session` | 引擎无关的页面脚本会话与注入钩子（隐含 `pipeline`、`resources`） | ✅ |
@@ -288,7 +293,7 @@ depends on the window crate.
 
 `lavacat-jsrunner` is a non-facade runner/controller workspace member. All its
 code forbids unsafe. Features: `controller` → process lifecycle/health/handoff;
-`quickjs` → child runtime + executable; `process-tests` → native IPC integration
+`service` → engine-independent page runtime; `quickjs` / `boa` → fixed-engine executables; `process-tests` → native IPC integration
 tests (explicitly run by CI on Linux/macOS/Windows). `snapshot`/`protocol` are
 shared private wire modules. `display` contains the archived paint stream and
 its resource table. See [shared frames](docs/decisions/2026-12-13-shared-frames.md).

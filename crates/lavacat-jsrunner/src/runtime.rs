@@ -10,7 +10,15 @@ use lavacat_dom::{
 use lavacat_page::{pipeline, script::ScriptSession};
 use std::{cell::RefCell, io::Write, rc::Rc};
 
-pub(crate) fn serve() -> Result<(), RunnerError> {
+/// Distribution entry point for binding a realm to an existing DOM arena.
+/// The hook runs only on the page thread (HTML §8.1.4).
+pub type RealmFactory =
+    fn(Rc<RefCell<Document>>) -> Result<lavacat_dom::JsrtRuntime, lavacat_dom::JsrtError>;
+
+/// Serve the versioned IPC contract for one fixed engine. A new distribution
+/// supplies this function with its identity and a realm factory. The browser
+/// cannot change the engine of a running process.
+pub fn serve(engine: &str, factory: RealmFactory) -> Result<(), RunnerError> {
     let (server, name) = IpcOneShotServer::<Bootstrap>::new()
         .map_err(|e| error(format!("create bootstrap: {e}")))?;
     println!("{name}");
@@ -24,11 +32,12 @@ pub(crate) fn serve() -> Result<(), RunnerError> {
         .replies
         .send(Response::Hello {
             abi: ABI_VERSION,
-            engine: "quickjs-ng".into(),
+            engine: engine.into(),
             capabilities: vec!["dom-ir-v1".into(), "layout-ir-v2".into()],
         })
         .map_err(error)?;
     let mut state = State {
+        factory,
         page: None,
         script: None,
         css: String::new(),
@@ -54,6 +63,7 @@ pub(crate) fn serve() -> Result<(), RunnerError> {
 }
 
 struct State {
+    factory: RealmFactory,
     page: Option<pipeline::Page>,
     script: Option<ScriptSession>,
     css: String,
@@ -65,7 +75,10 @@ struct State {
 impl State {
     fn install(&mut self, page: pipeline::Page, css: String) -> Result<(), RunnerError> {
         let sheets = author_sheets(&page.document.borrow(), &css);
-        let session = ScriptSession::install(&page.document, &sheets).map_err(error)?;
+        let session = ScriptSession::with_runtime(
+            (self.factory)(page.document.clone()).map_err(error)?,
+            &sheets,
+        );
         let page = pipeline::build_page(page.document, sheets, page.images);
         self.page = Some(page);
         self.script = Some(session);
@@ -484,7 +497,7 @@ fn import(snapshot: &DomSnapshot) -> Result<Document, RunnerError> {
     Ok(document)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "quickjs"))]
 mod tests {
     use super::*;
     #[test]
@@ -502,6 +515,7 @@ mod tests {
     }
     fn state() -> State {
         State {
+            factory: crate::quickjs,
             page: None,
             script: None,
             css: String::new(),

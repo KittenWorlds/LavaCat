@@ -2,7 +2,7 @@
 //! The compositor queries only intersecting commands and keeps all clip edges.
 //! Large, immutable faces and bitmaps are published once per process.
 #![cfg_attr(
-    not(all(feature = "quickjs", feature = "controller")),
+    not(all(feature = "service", feature = "controller")),
     allow(dead_code)
 )]
 use crate::{
@@ -14,9 +14,9 @@ use lavacat_text::ResolvedFont;
 use rkyv::{Archive, Serialize};
 use std::sync::Arc;
 
-#[cfg(feature = "quickjs")]
+#[cfg(feature = "service")]
 mod publish;
-#[cfg(feature = "quickjs")]
+#[cfg(feature = "service")]
 pub(crate) use publish::Publisher;
 
 const MAX_ASSET_BYTES: usize = 256 * 1024 * 1024;
