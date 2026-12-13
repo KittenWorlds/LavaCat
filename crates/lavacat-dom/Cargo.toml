@@ -1,7 +1,7 @@
 [package]
 name = "lavacat-dom"
 description = "LavaCat 自研 arena DOM"
-version = "0.1.6"
+version = "0.1.7"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

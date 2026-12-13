@@ -68,10 +68,194 @@ pub trait ScriptHost {
     /// [`ScriptErrorKind::Runtime`]。
     fn eval(&mut self, gate: &JsrtGate, source: &str, name: &str) -> Result<(), ScriptError>;
 
+    /// Settle one pending operation on the engine thread (HTML §8.1.7).
+    /// The event loop runs a microtask checkpoint immediately afterwards.
+    fn complete(&mut self, _completion: HostCompletion) -> Result<(), ScriptError> {
+        Err(ScriptError::new(
+            ScriptErrorKind::Runtime,
+            "unsupported host completion",
+        ))
+    }
+
+    /// Apply an HTML §4.8.11 state update before dispatching media events.
+    fn update_media(&mut self, _node: crate::NodeId, _json: &str) -> Result<(), ScriptError> {
+        Ok(())
+    }
+
     /// 清空引擎微任务源到尽。
     ///
     /// # Errors
     ///
     /// 微任务执行中抛出异常时以 [`ScriptErrorKind::Runtime`] 上抛。
     fn run_microtasks(&mut self, gate: &JsrtGate) -> Result<(), ScriptError>;
+}
+
+/// Operation selected by the binding, independent of the engine and backend.
+/// See WebAuthn §5.1 and HTML §4.8.11.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostOperation {
+    /// PublicKeyCredential.[[Create]].
+    CreateCredential,
+    /// PublicKeyCredential.[[DiscoverFromExternalSource]].
+    GetCredential,
+    /// PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().
+    PlatformAvailable,
+    /// DOM §3.3 AbortSignal, payload identifies the request in this realm.
+    Abort,
+    /// HTMLMediaElement command, including play().
+    Media,
+}
+
+/// Realm-local nonzero correlation ID. Navigation discards the entire realm.
+pub type HostRequestId = u32;
+
+/// An HTML task source request. Only owned data may be sent to I/O workers.
+/// Payloads can contain credentials and must never be logged.
+#[derive(Clone)]
+pub struct HostRequest {
+    /// Correlates one result with a pending operation in the same realm.
+    pub id: HostRequestId,
+    /// Web platform operation.
+    pub operation: HostOperation,
+    /// Bounded JSON. Untrusted even when produced by a built-in binding.
+    pub payload: String,
+    /// Set by the host during native input dispatch (HTML §6.4).
+    pub user_activation: bool,
+}
+
+/// Error names at the Web IDL exception boundary (WebAuthn §5.1, HTML §4.8.11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostError {
+    /// Untrustworthy origin or invalid RP.
+    SecurityError,
+    /// User or policy declined the operation.
+    NotAllowedError,
+    /// The operation was cancelled.
+    AbortError,
+    /// The deadline expired.
+    TimeoutError,
+    /// No supported algorithm or source.
+    NotSupportedError,
+    /// An excluded credential already exists.
+    InvalidStateError,
+    /// Device capabilities cannot meet the request.
+    ConstraintError,
+    /// Invalid input length.
+    DataError,
+    /// Malformed Web IDL input.
+    TypeError,
+    /// Device or malformed response error.
+    UnknownError,
+}
+
+/// A single Promise settlement. JSON is passed as data, never as source code.
+pub struct HostCompletion {
+    /// Original request ID.
+    pub id: HostRequestId,
+    /// JSON success payload or Web IDL exception category.
+    pub result: Result<String, HostError>,
+}
+
+pub(super) const MAX_MESSAGE: usize = 128 * 1024;
+const MAX_PENDING: usize = 64;
+const MAX_BUFFERED: usize = 1024 * 1024;
+
+/// The queue belongs to exactly one document. The host owns the return path,
+/// so realm-local identifiers are never shared across navigations.
+#[derive(Default)]
+pub(super) struct Requests {
+    next: u32,
+    bytes: usize,
+    pending: std::collections::HashSet<HostRequestId>,
+    outgoing: Vec<HostRequest>,
+    incoming: std::collections::VecDeque<HostCompletion>,
+    pub(super) active: bool,
+    pub(super) secure: bool,
+}
+
+impl Requests {
+    pub(super) fn submit(
+        &mut self,
+        operation: HostOperation,
+        payload: String,
+    ) -> Result<HostRequestId, HostError> {
+        if payload.len() > MAX_MESSAGE
+            || self.bytes + payload.len() > MAX_BUFFERED
+            || self.pending.len() + self.incoming.len() >= MAX_PENDING
+        {
+            return Err(HostError::NotAllowedError);
+        }
+        loop {
+            self.next = self.next.wrapping_add(1).max(1);
+            if self.pending.insert(self.next) {
+                break;
+            }
+        }
+        self.bytes += payload.len();
+        self.outgoing.push(HostRequest {
+            id: self.next,
+            operation,
+            payload,
+            user_activation: self.active,
+        });
+        Ok(self.next)
+    }
+
+    pub(super) fn drain(&mut self) -> Vec<HostRequest> {
+        self.bytes = 0;
+        std::mem::take(&mut self.outgoing)
+    }
+
+    pub(super) fn complete(&mut self, mut reply: HostCompletion) -> bool {
+        if !self.pending.remove(&reply.id) {
+            return false;
+        }
+        if reply
+            .result
+            .as_ref()
+            .is_ok_and(|value| value.len() > MAX_MESSAGE)
+        {
+            reply.result = Err(HostError::UnknownError);
+        }
+        self.incoming.push_back(reply);
+        true
+    }
+
+    pub(super) fn pop(&mut self) -> Option<HostCompletion> {
+        self.incoming.pop_front()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_unique_and_exactly_once() {
+        let mut q = Requests {
+            next: u32::MAX,
+            ..Default::default()
+        };
+        let op = HostOperation::Media;
+        assert!(q.submit(op, "x".repeat(MAX_MESSAGE + 1)).is_err());
+        for id in 1..=8 {
+            assert_eq!(q.submit(op, "x".repeat(MAX_MESSAGE)), Ok(id));
+        }
+        assert!(q.submit(op, "x".into()).is_err());
+        assert_eq!(q.drain().len(), 8);
+        for _ in 8..MAX_PENDING {
+            q.submit(op, String::new()).unwrap();
+        }
+        assert!(q.submit(op, String::new()).is_err());
+        assert!(q.complete(HostCompletion {
+            id: 3,
+            result: Ok("a".repeat(MAX_MESSAGE + 1))
+        }));
+        assert!(!q.complete(HostCompletion {
+            id: 3,
+            result: Ok("null".into())
+        }));
+        assert_eq!(q.pop().unwrap().result, Err(HostError::UnknownError));
+        assert!(q.submit(op, "x".into()).is_ok());
+    }
 }

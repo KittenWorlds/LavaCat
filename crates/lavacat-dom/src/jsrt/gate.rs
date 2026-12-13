@@ -211,6 +211,25 @@ impl JsrtGate {
         Rc::clone(&self.mutated)
     }
 
+    /// Queue an asynchronous operation from a Web IDL binding. Origin and
+    /// activation are controlled by the host, never supplied in script data.
+    pub fn request(
+        &self,
+        op: super::HostOperation,
+        payload: String,
+    ) -> Result<super::HostRequestId, super::HostError> {
+        self.state
+            .try_borrow_mut()
+            .map_err(|_| super::HostError::InvalidStateError)?
+            .requests
+            .submit(op, payload)
+    }
+
+    /// Secure Contexts §3.1 flag for this document.
+    pub fn is_secure_context(&self) -> bool {
+        self.state.try_borrow().is_ok_and(|s| s.requests.secure)
+    }
+
     /// 只读访问文档。
     ///
     /// # Errors
