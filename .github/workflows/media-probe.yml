@@ -29,7 +29,7 @@ jobs:
           components: clippy
       - name: Native build prerequisites (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y clang-18 libclang-18-dev
+        run: sudo apt-get update && sudo apt-get install -y clang-18 libclang-18-dev libasound2-dev libfontconfig1-dev libudev-dev
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
       - uses: msys2/setup-msys2@v2
@@ -89,6 +89,22 @@ jobs:
       - run: cargo check --locked -p lavacat-media-probe --all-features
       - run: cargo clippy --locked -p lavacat-media-probe --all-targets --all-features -- -D warnings
       - run: cargo test --locked -p lavacat-media-probe --all-features
+      - name: Exercise HTML media playback through HTTP ranges and the native worker
+        shell: bash
+        run: |
+          set -eu
+          cargo build --locked -p lavacat-media-probe --features ffmpeg
+          export LAVACAT_MEDIA_DECODER="$PWD/target/debug/lavacat-media-decoder"
+          if [ "$RUNNER_OS" = Windows ]; then
+            export LAVACAT_MEDIA_DECODER="$(cygpath -w "$LAVACAT_MEDIA_DECODER.exe")"
+          fi
+          export LAVACAT_MEDIA_PAGE=http://127.0.0.1:18472/media.html
+          PORT=18472 node tools/acceptance/server.cjs > .workbuddy/requests.log &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          curl --silent --fail --retry 10 --retry-connrefused "$LAVACAT_MEDIA_PAGE" > /dev/null
+          cargo test --locked -p lavacat-chrome --no-default-features --features media-tests --test media -- --include-ignored
+          curl -fsS http://127.0.0.1:18472/stats | python -c 'import json, sys; assert json.load(sys.stdin)["media.206"] >= 6'
       - name: Run custom-IO worker and record native provenance
         shell: bash
         run: |

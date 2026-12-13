@@ -47,6 +47,7 @@ tools/acceptance/
 
 | 路由 | 判据 | 判定方式 |
 | --- | --- | --- |
+| [媒体播放](http://localhost:8472/media.html) | 首次有声自动播放被拒绝；手动播放、暂停、跳转、结束时间与画面一致；损坏后可选新源 | 先按 [原生库指南](../../docs/media-native-dependencies.md) 构建解码服务，测 MP4、WebM、Ogg、非方形像素和 720p。检查 `/stats` 的 `media.206`，再测移除音频设备和切页。 |
 | [通行密钥](http://localhost:8472/webauthn.html) | 注册及登录成功，错误 RP 为 SecurityError，取消为 AbortError，无设备为 NotAllowedError | 用 localhost 打开。真机测试安全密钥或 Windows Hello，另测 Esc、点取消与导航。 |
 
 虚拟认证器仅用于本机验收。在同一终端运行

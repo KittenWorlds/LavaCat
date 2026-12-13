@@ -1969,7 +1969,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-chrome"
-version = "0.1.39"
+version = "0.1.40"
 dependencies = [
  "arboard",
  "image",
@@ -1977,12 +1977,14 @@ dependencies = [
  "lavacat-dom",
  "lavacat-html",
  "lavacat-layout",
+ "lavacat-media",
  "lavacat-network",
  "lavacat-page",
  "lavacat-paint",
  "lavacat-text",
  "lavacat-webauthn",
  "pollster",
+ "serde_json",
  "wgpu",
  "winit",
 ]

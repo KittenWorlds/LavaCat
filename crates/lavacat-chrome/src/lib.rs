@@ -33,6 +33,8 @@
 pub mod bench;
 #[cfg(feature = "history")]
 pub mod history;
+#[cfg(feature = "media")]
+pub mod media;
 #[cfg(feature = "pipeline")]
 pub use lavacat_page::pipeline;
 #[cfg(feature = "render")]
