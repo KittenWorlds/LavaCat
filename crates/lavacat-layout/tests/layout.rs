@@ -1941,3 +1941,46 @@ fn two_left_floats_side_by_side() {
         "同一行放置"
     );
 }
+
+#[cfg(feature = "replaced")]
+#[test]
+fn video_is_a_single_replaced_box_and_media_fallback_is_hidden() {
+    let (document, root) = layout(
+        "<body><audio>sound fallback</audio><span><video>video fallback</video></span></body>",
+        "",
+        640.,
+    );
+    let lines = &body(&document, &root).lines;
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].images.len(), 1);
+    assert!(lines[0].runs.is_empty());
+    let video = &lines[0].images[0];
+    assert_eq!((video.width, video.height), (300., 150.));
+}
+
+#[cfg(feature = "replaced")]
+#[test]
+fn video_metadata_and_one_explicit_dimension_preserve_display_ratio() {
+    let html = "<body><video width=320></video><video height=90></video></body>";
+    let doc = lavacat_html::parse_document(html, ParseOptions::default());
+    let sizes = lavacat_html::collect_media_resources(&doc)
+        .into_iter()
+        .map(|r| (r.node, (640., 360.)))
+        .collect();
+    let (doc, root) = layout_with_images(html, "", sizes, 800.);
+    let images = &body(&doc, &root).lines[0].images;
+    assert_eq!(images.len(), 2);
+    assert_eq!((images[0].width, images[0].height), (320., 180.));
+    assert_eq!((images[1].width, images[1].height), (160., 90.));
+    let (doc, root) = layout(
+        "<body><video width=80 height=30>ignore</video></body>",
+        "video{display:block;width:200px;height:100px}",
+        640.,
+    );
+    let block = find(&doc, &root, "video").unwrap();
+    assert_eq!(
+        (block.border_box.width, block.border_box.height),
+        (200., 100.)
+    );
+    assert!(block.lines.is_empty());
+}

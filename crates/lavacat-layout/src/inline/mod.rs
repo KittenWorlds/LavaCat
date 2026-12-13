@@ -112,7 +112,7 @@ pub use break_ops::{BreakOptions, OverflowWrap, WordBreak, break_opportunities};
 pub use cluster_map::{Span, cluster_map};
 pub use span_split::{min_content_width, split_spans};
 
-/// 行内流中的一个原子图片项（替换元素，v1 仅 `<img>`）。
+/// 行内流中的一个原子替换项（`<img>` 或 `<video>`）。
 pub(crate) struct AtomicImage {
     /// 图片来源元素。
     pub node: NodeId,
@@ -168,20 +168,41 @@ pub(crate) struct TextChunk {
     pub tabs: Arc<[u32]>,
 }
 
-/// `<img>` 的盒尺寸（CSS px）。
+/// 图片和视频的盒尺寸（CSS px）。
 ///
 /// 逐维独立解析：`width` / `height` 属性优先，缺失回退自然尺寸（已解码
 /// 图片的像素尺寸），再回退 CSS Images §5.1 的默认对象尺寸 300×150。
-/// 偏差：单边指定时不按内在比例保持，宽高比可能失真。
+/// HTML §4.8.8：视频单边指定时，另一边使用经 SAR 校正的内在比例。
 pub(crate) fn image_box_size(
     document: &Document,
     node: NodeId,
     image_sizes: &HashMap<NodeId, (f32, f32)>,
+    style: &ComputedStyle,
 ) -> (f32, f32) {
     let (natural_width, natural_height) = image_sizes.get(&node).copied().unwrap_or((300.0, 150.0));
     let Some(NodeKind::Element(data)) = document.node(node) else {
         return (natural_width, natural_height);
     };
+    if cfg!(feature = "replaced") && data.name == "video" {
+        let dimension = |css, attr| match css {
+            lavacat_css::SizeValue::Length(px) => Some(px),
+            _ => attribute_px(data, attr),
+        };
+        let ratio = if natural_width > 0. && natural_height > 0. {
+            natural_width / natural_height
+        } else {
+            2.
+        };
+        let size = taffy::geometry::Size {
+            width: dimension(style.width, "width"),
+            height: dimension(style.height, "height"),
+        }
+        .maybe_apply_aspect_ratio(Some(ratio));
+        return (
+            size.width.unwrap_or(natural_width).min(MAX_CSS_LENGTH),
+            size.height.unwrap_or(natural_height).min(MAX_CSS_LENGTH),
+        );
+    }
     let width = attribute_px(data, "width").unwrap_or(natural_width);
     let height = attribute_px(data, "height").unwrap_or(natural_height);
     (width, height)
@@ -221,12 +242,12 @@ fn attribute_px(data: &ElementData, name: &str) -> Option<f32> {
     }
 }
 
-/// `node` 是否为 HTML 命名空间的 `<img>`。
-fn is_image_node(document: &Document, node: NodeId) -> bool {
+/// HTML 图片和视频共用不可拆分的替换盒。
+pub(crate) fn is_image_node(document: &Document, node: NodeId) -> bool {
     matches!(
         document.node(node),
         Some(NodeKind::Element(data))
-            if data.namespace == Namespace::Html && data.name == "img"
+            if data.namespace == Namespace::Html && (data.name == "img" || (cfg!(feature="replaced") && data.name=="video"))
     )
 }
 
@@ -404,7 +425,7 @@ impl Collector<'_> {
 
     /// 收集一个行内原子图片。
     fn push_image(&mut self, node: NodeId, style: &ComputedStyle) {
-        let (width, height) = image_box_size(self.ctx.document, node, self.ctx.image_sizes);
+        let (width, height) = image_box_size(self.ctx.document, node, self.ctx.image_sizes, style);
         self.flush_text();
         self.push_item(InlineItem::Image(AtomicImage {
             node,
@@ -561,9 +582,11 @@ fn collect_children(collector: &mut Collector<'_>, node: NodeId, style: &Compute
                 }
                 // 行内替换元素：原子图片不进入子树（子树只有 alt 文本，
                 // v1 不做失败回退渲染）
-                if data.namespace == Namespace::Html
-                    && data.name == "img"
-                    && child_style.display == DisplayValue::Inline
+                if is_image_node(document, child)
+                    && matches!(
+                        child_style.display,
+                        DisplayValue::Inline | DisplayValue::InlineBlock
+                    )
                 {
                     collector.push_image(child, child_style);
                     continue;

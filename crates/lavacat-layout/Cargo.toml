@@ -1,7 +1,7 @@
 [package]
 name = "lavacat-layout"
 description = "LavaCat 自研盒级布局"
-version = "0.1.30"
+version = "0.1.31"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -23,7 +23,7 @@ inline = []
 # （style_map）；主轴/交叉轴几何（含 wrap/shrink/对齐值）由 taffy 的 flexbox
 # 算法解算（CSS Flexbox）。
 flex = ["block"]
-# 替换元素：块级与行内替换盒（<img>）的自然尺寸与内在尺寸测量。
+# 替换元素：块级与行内替换盒（<img>、<video>）的自然尺寸与内在尺寸测量。
 replaced = []
 # Grid 布局：grid-* 样式映射与 Display::Grid 映射（style_map）；轨道/放置几何
 # 由 taffy 的 grid 算法解算（CSS Grid）。grid item 生成沿用盒树构建的收集走法：

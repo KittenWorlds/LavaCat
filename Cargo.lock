@@ -1989,7 +1989,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-css"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "cssparser",
  "lavacat-dom",
@@ -2036,7 +2036,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-layout"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "harfrust",
  "lavacat-css",
