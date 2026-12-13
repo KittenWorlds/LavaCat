@@ -1,7 +1,7 @@
 use crate::protocol::{Bootstrap, DomNode, DomSnapshot, Request, Response};
 use crate::snapshot::{LayoutNode, LayoutSnapshot};
 use crate::{ABI_VERSION, MAX_SNAPSHOT_BYTES, RunnerError, error};
-use ipc_channel::ipc::{IpcOneShotServer, IpcSharedMemory};
+use ipc_channel::ipc::IpcOneShotServer;
 use lavacat_css::{MediaViewport, Stylesheet};
 use lavacat_dom::{
     Attribute, Document, DocumentTypeData, ElementData, Event, Namespace, NodeId, NodeKind,
@@ -25,7 +25,7 @@ pub(crate) fn serve() -> Result<(), RunnerError> {
         .send(Response::Hello {
             abi: ABI_VERSION,
             engine: "quickjs-ng".into(),
-            capabilities: vec!["dom-ir-v1".into(), "layout-ir-v1".into()],
+            capabilities: vec!["dom-ir-v1".into(), "layout-ir-v2".into()],
         })
         .map_err(error)?;
     let mut state = State {
@@ -34,9 +34,12 @@ pub(crate) fn serve() -> Result<(), RunnerError> {
         css: String::new(),
         suspended: false,
         sequence: 0,
+        publisher: Default::default(),
         shaper: lavacat_text::ParleyTextShaper::new(),
     };
-    while let Ok(request) = bootstrap.commands.recv() {
+    while let Ok(envelope) = bootstrap.commands.recv() {
+        state.publisher.release(envelope.released)?;
+        let request = envelope.request;
         if matches!(request, Request::Shutdown) {
             break;
         }
@@ -56,6 +59,7 @@ struct State {
     css: String,
     suspended: bool,
     sequence: u64,
+    publisher: crate::display::Publisher,
     shaper: lavacat_text::ParleyTextShaper,
 }
 impl State {
@@ -145,12 +149,17 @@ impl State {
                     width,
                     height,
                     nodes,
+                    display: Default::default(),
                 };
-                let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&snapshot).map_err(error)?;
-                if bytes.len() > MAX_SNAPSHOT_BYTES {
-                    return Err(error("layout frame exceeds budget"));
-                }
-                Ok(Response::Frame(IpcSharedMemory::from_bytes(&bytes)))
+                let (scene, video) = lavacat_page::media::scene(page, &root, &[]);
+                let canvas = lavacat_paint::Scene {
+                    commands: pipeline::canvas_background_commands(page, width, height),
+                    ..Default::default()
+                };
+                let areas = pipeline::collect_container_scroll_areas(&root, &page.scroll_offsets);
+                self.publisher
+                    .publish(snapshot, scene, canvas, &video, areas)
+                    .map(Response::Frame)
             }
             Request::Export => {
                 let page = self.page.as_ref().ok_or_else(|| error("no context"))?;
@@ -498,10 +507,11 @@ mod tests {
             css: String::new(),
             suspended: false,
             sequence: 0,
+            publisher: Default::default(),
             shaper: lavacat_text::ParleyTextShaper::new(),
         }
     }
-    fn frame(state: &mut State) -> crate::LayoutFrame {
+    fn frame(state: &mut State, assets: &mut crate::display::Assets) -> crate::LayoutFrame {
         match state
             .handle(Request::Layout {
                 width: 400.0,
@@ -509,15 +519,18 @@ mod tests {
             })
             .unwrap()
         {
-            Response::Frame(memory) => crate::LayoutFrame::new(memory).unwrap(),
+            Response::Frame(data) => {
+                crate::LayoutFrame::receive(data, assets, std::sync::mpsc::channel().0).unwrap()
+            }
             _ => panic!("frame"),
         }
     }
     #[test]
     fn inline_atomic_text_and_embedded_styles_survive_checkpoint_import() {
         let mut source = state();
+        let mut source_assets = Default::default();
         source.handle(Request::Create { html: "<style id='dynamic'>.hidden{display:none}</style><p><span style='display:inline-block'>atomic text</span></p><p class=hidden>must hide</p>".into(), css: "p{margin:0}".into() }).unwrap();
-        let before = frame(&mut source);
+        let before = frame(&mut source, &mut source_assets);
         let text = before
             .nodes()
             .map(|n| n.text().to_owned())
@@ -529,8 +542,9 @@ mod tests {
             _ => panic!("checkpoint"),
         };
         let mut restored = state();
+        let mut restored_assets = Default::default();
         restored.handle(Request::Import(snapshot)).unwrap();
-        let after = frame(&mut restored);
+        let after = frame(&mut restored, &mut restored_assets);
         let digest = |frame: &crate::LayoutFrame| {
             frame
                 .nodes()
@@ -544,7 +558,7 @@ mod tests {
             ))
             .unwrap();
         assert!(
-            !frame(&mut source)
+            !frame(&mut source, &mut source_assets)
                 .nodes()
                 .any(|n| n.text().contains("atomic text"))
         );
@@ -554,7 +568,7 @@ mod tests {
         };
         restored.handle(Request::Import(snapshot)).unwrap();
         assert!(
-            !frame(&mut restored)
+            !frame(&mut restored, &mut restored_assets)
                 .nodes()
                 .any(|n| n.text().contains("atomic text"))
         );
@@ -562,6 +576,7 @@ mod tests {
     #[test]
     fn script_dom_lifecycle_and_error_paths_work_without_a_transport() {
         let mut state = state();
+        let mut state_assets = Default::default();
         assert!(state.handle(Request::Eval("1".into())).is_err());
         state
             .handle(Request::Create {
@@ -575,7 +590,7 @@ mod tests {
             ))
             .unwrap();
         assert!(
-            frame(&mut state)
+            frame(&mut state, &mut state_assets)
                 .nodes()
                 .any(|n| n.text().contains("after"))
         );
@@ -594,7 +609,7 @@ mod tests {
             ))
             .unwrap();
         assert!(
-            frame(&mut state)
+            frame(&mut state, &mut state_assets)
                 .nodes()
                 .any(|n| n.text().contains("healthy"))
         );

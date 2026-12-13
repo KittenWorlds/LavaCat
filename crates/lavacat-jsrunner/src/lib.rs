@@ -1,14 +1,11 @@
-//! Opt-in process boundary for issue #4. The controller has no live DOM or JS
-//! engine; the runner owns both and performs style/layout in its own process.
-//! Layout frames are immutable shared-memory archives, validated before access.
-//!
-//! This is an architectural prototype alongside the existing window path, not
-//! its replacement. Frame painting/input integration, JS heap snapshots, slot
-//! recycling, background-page merging and engine packages remain separate work.
+//! Per-page runner processes for HTML §8. The runner owns the document,
+//! script engine and layout. The controller consumes immutable, validated
+//! display lists, with the final reader returning the frame credit.
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "controller")]
 mod controller;
+mod display;
 mod protocol;
 #[cfg(feature = "quickjs")]
 mod runtime;
@@ -19,7 +16,9 @@ pub use controller::RunnerController;
 pub use snapshot::{LayoutFrame, LayoutNodeView};
 
 /// Protocol ABI. A distribution must agree before a context can be created.
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
+/// Maximum simultaneously retained layout frames per process.
+pub const FRAME_SLOTS: usize = 3;
 /// Limit for immutable layout frames / DOM checkpoints.
 pub const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 

@@ -152,3 +152,27 @@ fn handoff_preserves_an_explicitly_suspended_context() {
     runner.resume().unwrap();
     runner.evaluate("1").unwrap();
 }
+
+#[test]
+fn three_readers_apply_backpressure_and_release_only_after_last_clone() {
+    let mut runner = controller();
+    runner
+        .create_context("<p>immutable</p>", "p {background:green}")
+        .unwrap();
+    let a = runner.layout(320., 240.).unwrap();
+    let retained = a.clone();
+    let b = runner.layout(321., 240.).unwrap();
+    let c = runner.layout(322., 240.).unwrap();
+    drop(a);
+    assert!(runner.layout(323., 240.).is_err());
+    runner.heartbeat().unwrap();
+    drop(retained);
+    let d = runner.layout(324., 240.).unwrap();
+    assert!(d.sequence() > c.sequence());
+    assert_eq!(b.viewport(), [321., 240.]);
+    assert_eq!(c.viewport(), [322., 240.]);
+    assert!(!d.scene_for_band(0., 240., |_| None).commands.is_empty());
+    runner.terminate();
+    assert!(text(&b).contains("immutable"));
+    assert!(text(&d).contains("immutable"));
+}

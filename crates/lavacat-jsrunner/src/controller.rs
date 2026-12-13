@@ -1,4 +1,4 @@
-use crate::protocol::{Bootstrap, DomSnapshot, Request, Response};
+use crate::protocol::{Bootstrap, DomSnapshot, Envelope, Request, Response};
 use crate::{ABI_VERSION, LayoutFrame, RunnerError, error};
 use ipc_channel::ipc::{self, IpcSender};
 use std::{
@@ -20,7 +20,10 @@ pub struct RunnerController {
     executable: PathBuf,
     timeout: Duration,
     child: Option<Child>,
-    commands: IpcSender<Request>,
+    commands: IpcSender<Envelope>,
+    release: mpsc::Sender<(u8, u64)>,
+    released: mpsc::Receiver<(u8, u64)>,
+    assets: crate::display::Assets,
     replies: mpsc::Receiver<Response>,
     reader: Option<std::thread::JoinHandle<()>>,
     engine: String,
@@ -35,7 +38,7 @@ impl RunnerController {
         if timeout.is_zero() || timeout > Duration::from_secs(60) {
             return Err(error("timeout must be in (0, 60s]"));
         }
-        let (commands, commands_rx) = ipc::channel::<Request>().map_err(error)?;
+        let (commands, commands_rx) = ipc::channel::<Envelope>().map_err(error)?;
         let (replies_tx, replies_rx) = ipc::channel::<Response>().map_err(error)?;
         let mut child = Command::new(executable.as_ref())
             .stdin(Stdio::null())
@@ -78,7 +81,11 @@ impl RunnerController {
                 }
             }
         });
+        let (release, released) = mpsc::channel();
         let mut controller = Self {
+            release,
+            released,
+            assets: Default::default(),
             executable: executable.as_ref().to_owned(),
             timeout,
             child: Some(child),
@@ -108,7 +115,7 @@ impl RunnerController {
             } if abi == ABI_VERSION
                 && !engine.is_empty()
                 && capabilities.iter().any(|s| s == "dom-ir-v1")
-                && capabilities.iter().any(|s| s == "layout-ir-v1") =>
+                && capabilities.iter().any(|s| s == "layout-ir-v2") =>
             {
                 controller.engine = engine
             }
@@ -159,6 +166,10 @@ impl RunnerController {
             return Err(error("runner is not running; recover from a checkpoint"));
         }
         let sender = self.commands.clone();
+        let request = Envelope {
+            released: self.released.try_iter().collect(),
+            request,
+        };
         let remaining =
             self.send_with_deadline(move || sender.send(request).map_err(|e| e.to_string()))?;
         self.receive(remaining)
@@ -235,12 +246,24 @@ impl RunnerController {
         })?;
         self.checkpoint()
     }
+    fn accept_frame(
+        &mut self,
+        publication: crate::protocol::Published,
+    ) -> Result<LayoutFrame, RunnerError> {
+        let result = LayoutFrame::receive(publication, &mut self.assets, self.release.clone());
+        if result.is_err() {
+            // Invalid publication or resource references desynchronize the cache.
+            self.stop();
+        }
+        result
+    }
+
     /// Generate a complete immutable layout frame; the previous frame remains
-    /// valid until its last owner drops it (no shared mutable frame slots).
+    /// valid until its last owner drops it. Three retained frames apply backpressure.
     pub fn layout(&mut self, width: f32, height: f32) -> Result<LayoutFrame, RunnerError> {
         match self.request(Request::Layout { width, height })? {
-            Response::Frame(memory) => {
-                let frame = LayoutFrame::new(memory)?;
+            Response::Frame(publication) => {
+                let frame = self.accept_frame(publication)?;
                 self.viewport = Some([width, height]);
                 Ok(frame)
             }

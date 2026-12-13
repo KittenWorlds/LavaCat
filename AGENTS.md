@@ -278,15 +278,14 @@ runner 适配 crate（lavacat-jsrt-rquickjs，0.1.2，含 WebAuthn / HTMLMediaEl
 keep the existing headless and benchmark API source compatible. No runner
 depends on the window crate.
 
-## Opt-in JsRunner process prototype (2026-11-15)
+## JsRunner process boundary
 
 `lavacat-jsrunner` is a non-facade runner/controller workspace member. All its
 code forbids unsafe. Features: `controller` → process lifecycle/health/handoff;
 `quickjs` → child runtime + executable; `process-tests` → native IPC integration
 tests (explicitly run by CI on Linux/macOS/Windows). `snapshot`/`protocol` are
-shared private wire modules. Existing window behavior is unchanged; migrating
-its painting/input path is still required before issue #4 can be closed.
-See `docs/decisions/2026-11-15-jsrunner-process-prototype.md`.
+shared private wire modules. `display` contains the archived paint stream and
+its resource table. See [shared frames](docs/decisions/2026-12-13-shared-frames.md).
 
 ## Media boundary (issue #23)
 

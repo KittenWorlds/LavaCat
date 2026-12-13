@@ -3,8 +3,14 @@
     allow(dead_code)
 )]
 use crate::{MAX_SNAPSHOT_BYTES, RunnerError, error};
+use crate::{
+    display::{Assets, DisplayList},
+    protocol::Published,
+};
 use ipc_channel::ipc::IpcSharedMemory;
+use lavacat_paint::{Image, Rect, Scene};
 use rkyv::{Archive, Serialize};
+use std::sync::{Arc, mpsc};
 
 #[derive(Archive, Serialize)]
 pub(crate) struct LayoutSnapshot {
@@ -13,6 +19,7 @@ pub(crate) struct LayoutSnapshot {
     pub width: f32,
     pub height: f32,
     pub nodes: Vec<LayoutNode>,
+    pub display: DisplayList,
 }
 #[derive(Archive, Serialize)]
 pub(crate) struct LayoutNode {
@@ -24,8 +31,22 @@ pub(crate) struct LayoutNode {
 
 /// Owns one immutable, refcounted shared-memory frame. It can outlive the runner;
 /// retained frames are never rewritten. No DOM or engine types cross this API.
+#[derive(Clone)]
 pub struct LayoutFrame {
-    memory: IpcSharedMemory,
+    memory: Arc<IpcSharedMemory>,
+    assets: Assets,
+    lease: Option<Arc<Lease>>,
+}
+
+struct Lease {
+    slot: u8,
+    sequence: u64,
+    release: mpsc::Sender<(u8, u64)>,
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let _ = self.release.send((self.slot, self.sequence));
+    }
 }
 impl std::fmt::Debug for LayoutFrame {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -35,11 +56,35 @@ impl std::fmt::Debug for LayoutFrame {
     }
 }
 impl LayoutFrame {
-    pub(crate) fn new(memory: IpcSharedMemory) -> Result<Self, RunnerError> {
+    pub(crate) fn receive(
+        publication: Published,
+        assets: &mut Assets,
+        release: mpsc::Sender<(u8, u64)>,
+    ) -> Result<Self, RunnerError> {
+        if publication.slot as usize >= crate::FRAME_SLOTS {
+            return Err(error("invalid publication slot"));
+        }
+        if let Some(batch) = publication.assets {
+            assets.extend(batch)?;
+        }
+        let mut frame = Self::new(publication.memory, assets.clone())?;
+        frame.lease = Some(Arc::new(Lease {
+            slot: publication.slot,
+            sequence: frame.sequence(),
+            release,
+        }));
+        Ok(frame)
+    }
+
+    fn new(memory: IpcSharedMemory, assets: Assets) -> Result<Self, RunnerError> {
         if memory.len() > MAX_SNAPSHOT_BYTES {
             return Err(error("layout frame exceeds budget"));
         }
-        let frame = Self { memory };
+        let frame = Self {
+            memory: Arc::new(memory),
+            assets,
+            lease: None,
+        };
         let view = frame.view()?;
         if !view.width.to_native().is_finite()
             || !view.height.to_native().is_finite()
@@ -68,11 +113,42 @@ impl LayoutFrame {
                 return Err(error("invalid layout geometry"));
             }
         }
+        view.display.check(&frame.assets)?;
         Ok(frame)
     }
     fn view(&self) -> Result<&ArchivedLayoutSnapshot, RunnerError> {
         rkyv::access::<ArchivedLayoutSnapshot, rkyv::rancor::Error>(&self.memory).map_err(error)
     }
+    /// Emit the commands for one CSS-pixel tile, with immutable images shared
+    /// by reference. Omit absent video frames and retain their black backdrop.
+    pub fn scene_for_band(
+        &self,
+        top: f32,
+        bottom: f32,
+        video: impl Fn(u64) -> Option<Arc<Image>>,
+    ) -> Scene {
+        self.view()
+            .expect("validated frame")
+            .display
+            .band(&self.assets, top, bottom, video)
+    }
+    /// Viewport-fixed canvas background, CSS 2.2 §14.2.
+    pub fn canvas(&self) -> Scene {
+        self.view()
+            .expect("validated frame")
+            .display
+            .canvas(&self.assets)
+    }
+    /// Scrollbar geometry in page space, CSS Overflow §2.2. Each item contains
+    /// a node handle, padding box, scrollTop and maximum scrollTop.
+    pub fn scroll_areas(&self) -> impl Iterator<Item = (u64, Rect, f32, f32)> + '_ {
+        self.view().expect("validated frame").display.bars()
+    }
+    /// Size of the shared layout and display list, excluding cached resources.
+    pub fn bytes(&self) -> usize {
+        self.memory.len()
+    }
+
     /// Sequence assigned only after the runner completed layout.
     pub fn sequence(&self) -> u64 {
         self.view().expect("validated frame").sequence.to_native()
@@ -139,12 +215,15 @@ mod tests {
     use super::*;
     #[test]
     fn malformed_archives_and_invalid_parent_are_rejected() {
-        assert!(LayoutFrame::new(IpcSharedMemory::from_bytes(&[0; 12])).is_err());
+        assert!(
+            LayoutFrame::new(IpcSharedMemory::from_bytes(&[0; 12]), Assets::default()).is_err()
+        );
         let snapshot = LayoutSnapshot {
             abi: crate::ABI_VERSION,
             sequence: 1,
             width: 10.0,
             height: 10.0,
+            display: Default::default(),
             nodes: vec![LayoutNode {
                 node: 0,
                 parent: 0,
@@ -153,6 +232,6 @@ mod tests {
             }],
         };
         let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&snapshot).unwrap();
-        assert!(LayoutFrame::new(IpcSharedMemory::from_bytes(&bytes)).is_err());
+        assert!(LayoutFrame::new(IpcSharedMemory::from_bytes(&bytes), Assets::default()).is_err());
     }
 }
