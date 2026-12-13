@@ -226,6 +226,7 @@ LavaCat/                                # 主仓库 (KittenWorlds/LavaCat)，wor
 | lavacat-paint | `cpu` | `VelloCpuRasterizer` + `decode`（`vello_cpu`/`image`） | ✅ |
 | | `gpu` | 预留：`vello_hybrid`，待 chrome 接入 wgpu surface | ❌ 未实现 |
 | lavacat-webauthn | `client` | WebAuthn 选项、origin/RP 检查、认证器接缝和有界 CBOR/COSE | ✅ |
+| | `ctap-hid` | CTAP2 over USB HID（桌面平台，隐含 `client`） | ✅ |
 | | `test-authenticator` | 仅测试用虚拟 ES256 认证器（隐含 `client`） | ❌ |
 | lavacat-network | `fetch` | `ReqwestFetcher` / `NetworkFetcher` | ✅ |
 | | `resolve` | `resolve` 相对 URL 解析（WHATWG basic URL，`url` crate 直依赖） | ✅ |

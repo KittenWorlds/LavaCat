@@ -17,3 +17,14 @@ pub use client::*;
 mod test_authenticator;
 #[cfg(feature = "test-authenticator")]
 pub use test_authenticator::VirtualAuthenticator;
+
+#[cfg(all(
+    feature = "ctap-hid",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+mod ctap_hid;
+#[cfg(all(
+    feature = "ctap-hid",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+pub use ctap_hid::UsbAuthenticator;
