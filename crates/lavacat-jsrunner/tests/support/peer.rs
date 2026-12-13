@@ -13,7 +13,7 @@ pub fn serve(abi: u32) {
         .send(Response::Hello {
             abi,
             engine: "test-peer".into(),
-            capabilities: vec!["dom-ir-v1".into(), "layout-ir-v2".into()],
+            capabilities: vec!["dom-ir-v2".into(), "layout-ir-v2".into()],
         })
         .unwrap();
     // Retain both endpoints but deliberately do not read the command channel.

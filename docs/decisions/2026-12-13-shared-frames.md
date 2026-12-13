@@ -37,3 +37,14 @@ Encoded video slots reference the browser's current image by node number.
 Tests exercise all paint operations, clipped/offscreen tiles, asset reuse,
 invalid resource sizes, stale/duplicate credits, three retained frames,
 last-clone release, replacement and child termination.
+
+## ABI 3 checkpoint transport
+
+The DOM IR definition and graph validator are now private to the service build.
+Only that process serializes or reconstructs nodes. The controller retains an
+opaque, immutable shared mapping up to 16 MiB, replaced only on successful
+export. The receiving process checks the rkyv archive and graph invariants
+before constructing any DOM nodes. A single bounded writer per child handles
+backpressure. The deadline covers the entire transaction, including a blocked
+send. A missed deadline invalidates the channel and reaps the child. A stale
+reply cannot complete the next transaction.

@@ -19,7 +19,7 @@ pub use controller::RunnerController;
 pub use snapshot::{LayoutFrame, LayoutNodeView};
 
 /// Protocol ABI. A distribution must agree before a context can be created.
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 /// Maximum simultaneously retained layout frames per process.
 pub const FRAME_SLOTS: usize = 3;
 /// Limit for immutable layout frames / DOM checkpoints.

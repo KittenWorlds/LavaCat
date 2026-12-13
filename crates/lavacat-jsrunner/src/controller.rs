@@ -1,4 +1,4 @@
-use crate::protocol::{Bootstrap, DomSnapshot, Envelope, Request, Response};
+use crate::protocol::{Bootstrap, Envelope, Request, Response};
 use crate::{ABI_VERSION, LayoutFrame, RunnerError, error};
 use ipc_channel::ipc::{self, IpcSender};
 use std::{
@@ -20,14 +20,14 @@ pub struct RunnerController {
     executable: PathBuf,
     timeout: Duration,
     child: Option<Child>,
-    commands: IpcSender<Envelope>,
+    commands: mpsc::SyncSender<Envelope>,
     release: mpsc::Sender<(u8, u64)>,
     released: mpsc::Receiver<(u8, u64)>,
     assets: crate::display::Assets,
     replies: mpsc::Receiver<Response>,
     reader: Option<std::thread::JoinHandle<()>>,
     engine: String,
-    checkpoint: Option<DomSnapshot>,
+    checkpoint: Option<ipc::IpcSharedMemory>,
     viewport: Option<[f32; 2]>,
     suspended: bool,
 }
@@ -73,7 +73,17 @@ impl RunnerController {
             }
         };
         let _ = bootstrap_reader.join();
-        let (reply_tx, replies) = mpsc::channel();
+        // One in-flight transaction. The worker absorbs a blocking platform send,
+        // keeping the deadline on the controlling thread without per-input threads.
+        let (queue, pending) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            while let Ok(request) = pending.recv() {
+                if commands.send(request).is_err() {
+                    break;
+                }
+            }
+        });
+        let (reply_tx, replies) = mpsc::sync_channel(1);
         let reader = std::thread::spawn(move || {
             while let Ok(reply) = replies_rx.recv() {
                 if reply_tx.send(reply).is_err() {
@@ -89,7 +99,7 @@ impl RunnerController {
             executable: executable.as_ref().to_owned(),
             timeout,
             child: Some(child),
-            commands,
+            commands: queue,
             replies,
             reader: Some(reader),
             engine: String::new(),
@@ -114,7 +124,7 @@ impl RunnerController {
                 capabilities,
             } if abi == ABI_VERSION
                 && !engine.is_empty()
-                && capabilities.iter().any(|s| s == "dom-ir-v1")
+                && capabilities.iter().any(|s| s == "dom-ir-v2")
                 && capabilities.iter().any(|s| s == "layout-ir-v2") =>
             {
                 controller.engine = engine
@@ -165,14 +175,15 @@ impl RunnerController {
         if self.child.is_none() {
             return Err(error("runner is not running; recover from a checkpoint"));
         }
-        let sender = self.commands.clone();
-        let request = Envelope {
+        let envelope = Envelope {
             released: self.released.try_iter().collect(),
             request,
         };
-        let remaining =
-            self.send_with_deadline(move || sender.send(request).map_err(|e| e.to_string()))?;
-        self.receive(remaining)
+        if self.commands.try_send(envelope).is_err() {
+            self.stop();
+            return Err(error("runner writer is unavailable"));
+        }
+        self.receive(self.timeout)
     }
     // IPC connect/send can block too. Keep them outside the controlling thread
     // so the same deadline covers backpressure as well as the response wait.
@@ -274,7 +285,9 @@ impl RunnerController {
     /// excluded from ABI 1 and must be rebuilt explicitly by the caller.
     pub fn checkpoint(&mut self) -> Result<(), RunnerError> {
         match self.request(Request::Export)? {
-            Response::Checkpoint(snapshot) => {
+            Response::Checkpoint(snapshot)
+                if !snapshot.is_empty() && snapshot.len() <= crate::MAX_SNAPSHOT_BYTES =>
+            {
                 self.checkpoint = Some(snapshot);
                 Ok(())
             }
