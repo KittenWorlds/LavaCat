@@ -101,3 +101,66 @@ fn media_state_and_controls_use_the_same_task_source() {
     js.pump().unwrap();
     js.eval("if (!played || v.paused || v.videoWidth !== 320 || v.duration !== 1.25 || v.volume !== .5) throw Error('state');", "check").unwrap();
 }
+
+#[test]
+fn nested_dispatch_keeps_the_outer_cancellation() {
+    let mut js = realm();
+    js.eval(
+        r#"
+      var seen = false;
+      document.addEventListener('inner', () => {});
+      document.addEventListener('keydown', e => {
+        e.preventDefault();
+        document.dispatchEvent('inner');
+      });
+      document.addEventListener('keydown', e => {seen = e.defaultPrevented;});
+    "#,
+        "listeners",
+    )
+    .unwrap();
+    let mut event = Event::new("keydown", true, true);
+    js.runtime()
+        .dispatch_user_input(NodeId::from_index(0), &mut event)
+        .unwrap();
+    assert!(event.default_prevented());
+    js.eval("if(!seen) throw Error('lost canceled flag')", "verify")
+        .unwrap();
+}
+
+#[test]
+fn user_input_fields_are_data_and_default_can_be_canceled() {
+    use lavacat_dom::{DeltaMode, KeyboardEvent, MouseEvent, WheelEvent};
+    let mut js = realm();
+    js.eval(r#"
+        document.addEventListener('mousedown', e => {
+          if(e.clientX === -12 && e.clientY === 16 && e.buttons === 1 && e.ctrlKey) e.preventDefault();
+        });
+        document.addEventListener('keydown', e => {
+          if(e.key === '"' && e.code === 'Quote' && e.shiftKey && e.repeat) e.preventDefault();
+        });
+        document.addEventListener('wheel', e => {
+          if(e.deltaX === 0 && e.deltaY === -1.5 && e.deltaMode === 1) e.preventDefault();
+        });
+    "#, "input").unwrap();
+    let mut mouse = MouseEvent::new("mousedown", true, true);
+    mouse.client_x = -12;
+    mouse.client_y = 16;
+    mouse.buttons = 1;
+    mouse.ctrl_key = true;
+    let mut key = KeyboardEvent::new("keydown", true, true);
+    key.key = "\"".into();
+    key.code = "Quote".into();
+    key.shift_key = true;
+    key.repeat = true;
+    let mut wheel = WheelEvent::new("wheel", true, true);
+    wheel.delta_y = -1.5;
+    wheel.delta_mode = DeltaMode::Line;
+    for mut event in [Event::from(mouse), key.into(), wheel.into()] {
+        assert!(
+            !js.runtime()
+                .dispatch_user_input(NodeId::from_index(0), &mut event)
+                .unwrap()
+        );
+        assert!(event.default_prevented());
+    }
+}

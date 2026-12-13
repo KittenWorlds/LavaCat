@@ -136,6 +136,10 @@ pub struct ListenerInvocation {
     pub target_index: usize,
     /// 当前正在调用监听器的节点索引值（DOM `event.currentTarget` 语义）。
     pub current_target_index: usize,
+    /// UI Events §5–6 的宿主输入字典，合成事件不携带。
+    pub input_json: Option<String>,
+    /// DOM §2.9 已执行的监听器是否设置 canceled 标志。
+    pub default_prevented: bool,
 }
 
 /// 监听器拉起结果（引擎无关载荷）。

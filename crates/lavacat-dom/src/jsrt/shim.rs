@@ -25,7 +25,6 @@
 /// DOM 形状 shim（间接 eval 注入，函数挂到全局）。
 /// Shared DOM §2 and HTML §8 bindings installed above engine-native hooks.
 pub const DOM_BINDINGS: &str = r#"
-var __flags = { stopped: false, immediate: false, prevented: false };
 var __fns = [];
 var __els = new Map();
 
@@ -35,32 +34,32 @@ function __msg(e) {
 }
 function __store(fn) { __fns.push(fn); return __fns.length - 1; }
 
-function __make_event(type, bubbles, cancelable) {
+function __make_event(type, bubbles, cancelable, flags) {
+  flags = flags || { prevented: false };
   return {
     type: type,
     bubbles: bubbles,
     cancelable: cancelable,
     eventPhase: 0,
-    defaultPrevented: false,
+    get defaultPrevented() { return flags.prevented; },
     target: null,
     currentTarget: null,
-    stopPropagation: function () { __flags.stopped = true; },
-    stopImmediatePropagation: function () { __flags.stopped = true; __flags.immediate = true; },
-    preventDefault: function () { if (cancelable) { __flags.prevented = true; } },
+    stopPropagation: function () { flags.stopped = true; },
+    stopImmediatePropagation: function () { flags.stopped = true; flags.immediate = true; },
+    preventDefault: function () { if (cancelable) { flags.prevented = true; } },
   };
 }
 
-function __invoke_listener(idx, phase, type, bubbles, cancelable, targetId, currentTargetId) {
-  __flags = { stopped: false, immediate: false, prevented: false };
-  var ev = __make_event(type, bubbles, cancelable);
+function __invoke_listener(idx, phase, type, bubbles, cancelable, targetId, currentTargetId, fields, prevented) {
+  var flags = { stopped: false, immediate: false, prevented: prevented, error: null };
+  var ev = __make_event(type, bubbles, cancelable, flags);
+  if (fields) Object.assign(ev, JSON.parse(fields));
   ev.eventPhase = phase;
   ev.target = __wrap(targetId);
   ev.currentTarget = __wrap(currentTargetId);
   try { __fns[idx](ev); }
-  catch (e) {
-    return { error: __msg(e), stopped: __flags.stopped, immediate: __flags.immediate, prevented: __flags.prevented };
-  }
-  return { error: null, stopped: __flags.stopped, immediate: __flags.immediate, prevented: __flags.prevented };
+  catch (e) { flags.error = __msg(e); }
+  return flags;
 }
 
 function __invoke_timer(idx) {

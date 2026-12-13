@@ -3,6 +3,7 @@
 //! 各类型组合核心 [`Event`](crate::Event) 与自身数据字段：派发传
 //! `&mut ev.event`（监听器只见核心面，见 `event` 模块偏差清单），派发方随后
 //! 读自身数据字段与 `default_prevented` 决定默认动作（先派发后默认）。
+//! JS 监听器通过 `Event::from(ev)` 保留这些字段。
 //!
 //! 偏差：`WheelEvent` 不含鼠标坐标面（DOM 中 WheelEvent 继承 MouseEvent），
 //! 不建模 delta_z；`FocusEvent` 仅类型面（无派发点，K10 补），不建模
@@ -47,7 +48,7 @@ pub struct MouseEvent {
     pub client_y: i32,
     /// `button`：按下/释放的按键——0 主、1 中、2 次。
     pub button: u16,
-    /// `buttons`：当前按住位掩码——bit0 主、bit1 中、bit2 次。
+    /// `buttons`：当前按住位掩码——bit0 主、bit1 次、bit2 中。
     pub buttons: u16,
     /// `ctrlKey`。
     pub ctrl_key: bool,
@@ -173,5 +174,61 @@ impl FocusEvent {
         Self {
             event: Event::new(type_, bubbles, cancelable),
         }
+    }
+}
+
+// Only the host creates these dictionaries. They contain data properties only,
+// so neither adapter needs to interpolate input values into JavaScript source.
+#[cfg(feature = "jsrt")]
+impl From<MouseEvent> for Event {
+    fn from(input: MouseEvent) -> Self {
+        let mut event = input.event;
+        event.input_json = Some(
+            serde_json::json!({
+                "detail": input.detail,
+                "screenX": input.screen_x, "screenY": input.screen_y,
+                "clientX": input.client_x, "clientY": input.client_y,
+                "button": input.button, "buttons": input.buttons,
+                "shiftKey": input.shift_key, "ctrlKey": input.ctrl_key,
+                "altKey": input.alt_key, "metaKey": input.meta_key
+            })
+            .to_string(),
+        );
+        event
+    }
+}
+
+#[cfg(feature = "jsrt")]
+impl From<KeyboardEvent> for Event {
+    fn from(input: KeyboardEvent) -> Self {
+        let mut event = input.event;
+        event.input_json = Some(
+            serde_json::json!({
+                "key": input.key, "code": input.code, "repeat": input.repeat,
+                "shiftKey": input.shift_key, "ctrlKey": input.ctrl_key,
+                "altKey": input.alt_key, "metaKey": input.meta_key
+            })
+            .to_string(),
+        );
+        event
+    }
+}
+
+#[cfg(feature = "jsrt")]
+impl From<WheelEvent> for Event {
+    fn from(input: WheelEvent) -> Self {
+        let mut event = input.event;
+        let mode = match input.delta_mode {
+            DeltaMode::Pixel => 0,
+            DeltaMode::Line => 1,
+            DeltaMode::Page => 2,
+        };
+        event.input_json = Some(
+            serde_json::json!({
+                "deltaX": input.delta_x, "deltaY": input.delta_y, "deltaMode": mode
+            })
+            .to_string(),
+        );
+        event
     }
 }

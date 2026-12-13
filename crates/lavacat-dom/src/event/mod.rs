@@ -21,8 +21,8 @@
 //! - 监听器身份是 [`ListenerId`] 句柄而非回调对象地址——`Box` 移交注册表后
 //!   对象地址身份不可用；允许重复注册（同 DOM 语义：触发两次，各按句柄独立移除）。
 //! - 无 passive / once / AbortSignal 选项。
-//! - 监听器回调只接触核心 [`Event`] 面；类型化数据（[`MouseEvent`] 等）由派发方
-//!   持有，回调读不到——K5 接 JS 绑定时再扩回调签名。
+//! - Rust 监听器面保持核心 [`Event`]。启用 jsrt 后可用 From 将类型化输入
+//!   转换为携带 UI Events 字段的事件，供脚本监听器读取。
 //! - 监听器不随节点从树中摘下而清理（游离节点按 DOM 语义保留监听器，随
 //!   `Document` 一起释放）。
 //! - 事件对象按单次派发使用：stop / canceled 标志不随派发重置（同规范），
@@ -88,6 +88,8 @@ pub struct Event {
     stop_propagation_flag: bool,
     stop_immediate_propagation_flag: bool,
     time_stamp: u64,
+    #[cfg(feature = "jsrt")]
+    pub(crate) input_json: Option<String>,
 }
 
 impl Event {
@@ -111,6 +113,8 @@ impl Event {
             stop_propagation_flag: false,
             stop_immediate_propagation_flag: false,
             time_stamp,
+            #[cfg(feature = "jsrt")]
+            input_json: None,
         }
     }
 

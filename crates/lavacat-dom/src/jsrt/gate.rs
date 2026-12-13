@@ -462,6 +462,8 @@ impl JsrtGate {
                 cancelable: event.cancelable(),
                 target_index: target.index(),
                 current_target_index: node.index(),
+                input_json: event.input_json.clone(),
+                default_prevented: event.default_prevented(),
             };
             let result = callback.call(self, scope, &invocation, event);
             {

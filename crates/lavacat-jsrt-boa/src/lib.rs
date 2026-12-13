@@ -391,6 +391,8 @@ fn invoke(ctx: &mut Context, call_data: ListenerInvocation) -> JsResult<Listener
             i.cancelable.into(),
             (i.target_index as u32).into(),
             (i.current_target_index as u32).into(),
+            text(i.input_json.as_deref().unwrap_or_default()),
+            i.default_prevented.into(),
         ],
     )?;
     let outcome = result.as_object().ok_or_else(invalid)?;
