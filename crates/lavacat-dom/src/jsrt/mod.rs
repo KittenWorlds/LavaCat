@@ -47,7 +47,11 @@
 mod gate;
 mod host;
 mod registry;
+mod shim;
 mod timers;
+pub use shim::DOM_BINDINGS;
+/// Host task bindings shared by all runners (WebAuthn §5.1, HTML §4.8.11).
+pub const HOST_BINDINGS: &str = include_str!("capabilities.js");
 
 pub use gate::{JsrtGate, JsrtListener, ListenerHandle};
 pub use host::{

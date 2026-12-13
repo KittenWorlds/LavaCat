@@ -33,8 +33,10 @@
 //! - `document.write` 在解析器外的脚本执行中为 no-op（捕获槽未装入）；
 //!   解析中的 write 语义由 lavacat-html 的 scripted 驱动提供（T4）。
 
+#[cfg(feature = "script")]
 use std::cell::RefCell;
 use std::collections::HashMap;
+#[cfg(feature = "script")]
 use std::rc::Rc;
 
 use lavacat_css::{ComputedStyle, Rgba, Stylesheet, html_ua_stylesheet};
@@ -42,6 +44,7 @@ use lavacat_dom::{
     Document, Event, GetComputedStyleHook, JsrtError, NodeId, NodeKind, PumpStatus,
     QuerySelectorHook, ScriptError,
 };
+#[cfg(feature = "script")]
 use lavacat_jsrt_rquickjs::Jsrt;
 
 use crate::resources::{ScriptResource, ScriptSource};
@@ -52,7 +55,7 @@ use crate::resources::{ScriptResource, ScriptSource};
 /// 单线程使用（`Document` !Send 且引擎 `Context` !Send）。随页面同生共死：
 /// 导航换页时旧会话整体丢弃（`app` 在页面安装点重建）。
 pub struct ScriptSession {
-    jsrt: Jsrt,
+    jsrt: lavacat_dom::JsrtRuntime,
 }
 
 impl ScriptSession {
@@ -62,37 +65,44 @@ impl ScriptSession {
     /// # Errors
     ///
     /// 引擎初始化失败返回 [`JsrtError::Script`]。
+    #[cfg(feature = "script")]
     pub fn install(
         document: &Rc<RefCell<Document>>,
         stylesheets: &[Stylesheet],
     ) -> Result<Self, JsrtError> {
-        let mut jsrt = Jsrt::from_shared(Rc::clone(document))?;
-        jsrt.runtime_mut()
-            .set_query_selector_hook(query_selector_hook());
-        jsrt.runtime_mut()
-            .set_get_computed_style_hook(get_computed_style_hook(stylesheets));
-        Ok(Self { jsrt })
+        Ok(Self::with_runtime(
+            Jsrt::from_shared(Rc::clone(document))?.into_runtime(),
+            stylesheets,
+        ))
+    }
+
+    /// Install CSSOM hooks on any engine's HTML §8 event loop. The caller
+    /// must bind the runtime to the same document as the layout pipeline.
+    pub fn with_runtime(mut jsrt: lavacat_dom::JsrtRuntime, stylesheets: &[Stylesheet]) -> Self {
+        jsrt.set_query_selector_hook(query_selector_hook());
+        jsrt.set_get_computed_style_hook(get_computed_style_hook(stylesheets));
+        Self { jsrt }
     }
 
     /// Set from the browser's final URL before evaluating the first script
     /// (Secure Contexts §3.1). Never infer it from a page-provided URL.
     pub fn set_secure_context(&mut self, secure: bool) {
-        self.jsrt.runtime_mut().set_secure_context(secure);
+        self.jsrt.set_secure_context(secure);
     }
 
     /// Pull Web IDL requests for the current HTML event loop turn.
     pub fn take_requests(&mut self) -> Vec<lavacat_dom::HostRequest> {
-        self.jsrt.runtime_mut().take_requests()
+        self.jsrt.take_requests()
     }
 
     /// Queue an owned completion for the next task checkpoint.
     pub fn complete(&mut self, reply: lavacat_dom::HostCompletion) -> bool {
-        self.jsrt.runtime_mut().complete(reply)
+        self.jsrt.complete(reply)
     }
 
     /// Update media state before HTML §4.8.11 events are dispatched.
     pub fn update_media(&mut self, node: NodeId, json: &str) -> Result<(), JsrtError> {
-        self.jsrt.runtime_mut().update_media(node, json)
+        self.jsrt.update_media(node, json)
     }
 
     /// Dispatch activation-triggering input from the browser (HTML §6.4).
@@ -101,7 +111,7 @@ impl ScriptSession {
         target: NodeId,
         event: &mut Event,
     ) -> Result<bool, JsrtError> {
-        self.jsrt.runtime().dispatch_user_input(target, event)
+        self.jsrt.dispatch_user_input(target, event)
     }
 
     /// Refresh the author-sheet input used by the CSSOM getComputedStyle hook
@@ -109,7 +119,6 @@ impl ScriptSession {
     /// listener registrations remain intact.
     pub fn update_stylesheets(&mut self, stylesheets: &[Stylesheet]) {
         self.jsrt
-            .runtime_mut()
             .set_get_computed_style_hook(get_computed_style_hook(stylesheets));
     }
 
@@ -164,6 +173,7 @@ impl ScriptSession {
 /// # Errors
 ///
 /// 引擎初始化失败返回 [`JsrtError::Script`]（页面降级为无脚本继续渲染）。
+#[cfg(feature = "script")]
 pub fn install_and_run(
     document: &Rc<RefCell<Document>>,
     scripts: &[ScriptResource],
@@ -184,6 +194,7 @@ pub fn install_and_run(
 }
 
 /// Evaluate document scripts with browser-supplied context (HTML §8.1).
+#[cfg(feature = "script")]
 pub fn install_for_context(
     document: &Rc<RefCell<Document>>,
     scripts: &[ScriptResource],
@@ -191,6 +202,28 @@ pub fn install_for_context(
     resolve: &dyn Fn(&str) -> Option<String>,
     stylesheets: &[Stylesheet],
     secure: bool,
+    on_error: impl FnMut(usize, &ScriptError),
+) -> Result<Option<ScriptSession>, JsrtError> {
+    install_scripts(
+        scripts,
+        fetched,
+        resolve,
+        || {
+            let mut session = ScriptSession::install(document, stylesheets)?;
+            session.set_secure_context(secure);
+            Ok(session)
+        },
+        on_error,
+    )
+}
+
+/// HTML §4.12.1. Evaluate available inline and deferred resources in order,
+/// constructing an engine only for the first executable script.
+pub fn install_scripts(
+    scripts: &[ScriptResource],
+    fetched: &HashMap<String, Vec<u8>>,
+    resolve: &dyn Fn(&str) -> Option<String>,
+    create: impl Fn() -> Result<ScriptSession, JsrtError>,
     mut on_error: impl FnMut(usize, &ScriptError),
 ) -> Result<Option<ScriptSession>, JsrtError> {
     if scripts.is_empty() {
@@ -211,9 +244,7 @@ pub fn install_for_context(
             }
         };
         if session.is_none() {
-            let mut installed = ScriptSession::install(document, stylesheets)?;
-            installed.set_secure_context(secure);
-            session = Some(installed);
+            session = Some(create()?);
         }
         let installed = session
             .as_mut()

@@ -92,7 +92,7 @@ pub trait ScriptHost {
 
 /// Operation selected by the binding, independent of the engine and backend.
 /// See WebAuthn §5.1 and HTML §4.8.11.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HostOperation {
     /// PublicKeyCredential.[[Create]].
     CreateCredential,
@@ -111,7 +111,7 @@ pub type HostRequestId = u32;
 
 /// An HTML task source request. Only owned data may be sent to I/O workers.
 /// Payloads can contain credentials and must never be logged.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct HostRequest {
     /// Correlates one result with a pending operation in the same realm.
     pub id: HostRequestId,
@@ -124,7 +124,7 @@ pub struct HostRequest {
 }
 
 /// Error names at the Web IDL exception boundary (WebAuthn §5.1, HTML §4.8.11).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HostError {
     /// Untrustworthy origin or invalid RP.
     SecurityError,
@@ -149,6 +149,7 @@ pub enum HostError {
 }
 
 /// A single Promise settlement. JSON is passed as data, never as source code.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct HostCompletion {
     /// Original request ID.
     pub id: HostRequestId,

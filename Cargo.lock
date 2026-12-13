@@ -2002,7 +2002,10 @@ dependencies = [
 
 [[package]]
 name = "lavacat-dom"
-version = "0.1.7"
+version = "0.1.8"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "lavacat-html"
@@ -2015,7 +2018,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-jsrt-rquickjs"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "lavacat-dom",
  "rquickjs",
@@ -2081,7 +2084,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-page"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "image",
  "lavacat-css",

@@ -31,7 +31,7 @@ pub(super) fn install(context: &Context, gate: &JsrtGate) -> rquickjs::Result<Re
                 _ => None,
             }
         })?;
-        let init: Function = ctx.eval(include_str!("capabilities.js"))?;
+        let init: Function = ctx.eval(lavacat_dom::HOST_BINDINGS)?;
         let receive: Function = init.call((submit, name, gate.is_secure_context()))?;
         Ok(Persistent::save(&ctx, receive))
     })

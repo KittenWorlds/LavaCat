@@ -1,5 +1,5 @@
 //! 引擎侧 DOM 形状 shim：在全局 JS 形态上组装 `document` / 元素包装 /
-//! 事件门面 / 定时器，全部落在 `__dom_*` 原生绑定（见 [`crate::bindings`]）上。
+//! 事件门面 / 定时器，全部落在 `__dom_*` 原生绑定（由各适配层安装）上。
 //!
 //! ## 偏差清单（v0）
 //!
@@ -14,7 +14,7 @@
 //! - 无 `createTextNode` / `createDocumentFragment` / `importNode`；
 //!   文本内容由 `textContent` 写入。
 //! - `document.write` / `writeln`：内容转发给宿主装入的捕获槽
-//!   （[`crate::Jsrt::set_document_write_sink`]）；未装入时为 no-op——
+//!   （`set_document_write_sink`）；未装入时为 no-op——
 //!   解析器中途插入语义只有 scripted 解析驱动（lavacat-html）提供。
 //! - 无 Promise 之外的微任务绑定（引擎 promise job 由宿主 `run_microtasks`
 //!   经 `execute_pending_job` 清空）；queueMicrotask 未绑定。
@@ -23,7 +23,8 @@
 //!   IDL 属性（href/src/style 对象等）未建模，经 get/setAttribute 操作。
 
 /// DOM 形状 shim（间接 eval 注入，函数挂到全局）。
-pub const SHIM: &str = r#"
+/// Shared DOM §2 and HTML §8 bindings installed above engine-native hooks.
+pub const DOM_BINDINGS: &str = r#"
 var __flags = { stopped: false, immediate: false, prevented: false };
 var __fns = [];
 var __els = new Map();

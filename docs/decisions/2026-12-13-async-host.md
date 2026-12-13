@@ -18,3 +18,18 @@
 
 引擎没有可跨线程安全移动的 DOM 或 Promise。这里沿用现有任务泵与标准库
 容器，避免引入第二套 executor 或让 DOM 引用引擎、认证器、FFmpeg 和 UI 类型。
+
+## Multiple engines and process transport
+
+The DOM registry now owns the common JavaScript binding source, including
+the private Promise settlement receiver. An adapter installs native functions
+and supplies a JsrtRuntime. The page session installs the same CSSOM hooks,
+runs the HTML script list and pumps jobs independently of engine choice.
+The session-only build has no QuickJS dependency.
+
+Use the existing **serde 1** derive stack (MIT/Apache-2.0, already used for
+the runner protocol) in the DOM jsrt feature for the four owned host message
+types. Serializing operation, realm-local number, activation bit and data
+directly avoids two manually synchronized Web IDL enums. There is no serde
+type in public fields and no serialization of the arena, closures or device
+objects. The deserialized payload remains untrusted at the receiving broker.

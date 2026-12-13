@@ -4,7 +4,7 @@
 //! 同步语义，`src` defer 档由 chrome T3 编排）、引擎微任务源
 //! （`execute_pending_job` 清到尽）、T1 [`DomRegistry`](lavacat_dom::DomRegistry)
 //! 全清单绑定（`document` / 元素包装 / 事件门面 / setTimeout·setInterval，
-//! 见 [`shim`] 与 [`bindings`] 模块文档）。
+//! 见 [`lavacat_dom::DOM_BINDINGS`] 与 [`bindings`] 模块文档）。
 //!
 //! 用法：[`Jsrt::new`] 持有 `Document` 与引擎实例；`eval` 同步执行脚本；
 //! [`lavacat_dom::JsrtRuntime::pump`]（经 [`Jsrt::pump`]）按「微任务检查点 →
@@ -18,7 +18,7 @@
 //!
 //! ## 偏差清单（v0）
 //!
-//! - 元素 / 事件为 shim 门面对象（见 [`shim`] 模块偏差清单）。
+//! - 元素 / 事件为 shim 门面对象（见 [`lavacat_dom::DOM_BINDINGS`] 模块偏差清单）。
 //! - 引擎作业（promise）异常经 `execute_pending_job` 错误路径上抛为
 //!   [`ScriptErrorKind::Runtime`]，消息经 `Ctx::catch` 提取。
 //! - eval 的 Syntax / Runtime 分类由 shim 的 `instanceof SyntaxError` 判定。
@@ -32,7 +32,6 @@
 
 mod bindings;
 mod capabilities;
-mod shim;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -70,7 +69,10 @@ impl EngineHost {
     /// 装配原生绑定与 DOM shim（首次 eval 时执行一次）。
     fn install(&mut self, gate: &JsrtGate) -> Result<(), JsrtError> {
         bindings::register(&self.ctx, gate, &self.write_slot)
-            .and_then(|()| self.ctx.with(|ctx| ctx.eval::<(), _>(shim::SHIM)))
+            .and_then(|()| {
+                self.ctx
+                    .with(|ctx| ctx.eval::<(), _>(lavacat_dom::DOM_BINDINGS))
+            })
             .and_then(|()| capabilities::install(&self.ctx, gate))
             .map(|callback| self.receiver = Some(callback))
             .map_err(|error| {
@@ -168,6 +170,11 @@ pub struct Jsrt {
 }
 
 impl Jsrt {
+    /// Transfer the installed engine to the engine-neutral HTML §8 task pump.
+    pub fn into_runtime(self) -> JsrtRuntime {
+        self.runtime
+    }
+
     /// 以文档所有权构造（引擎实例 + 绑定装配随首次 eval 完成）。
     ///
     /// # Errors

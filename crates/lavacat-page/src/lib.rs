@@ -8,5 +8,5 @@ pub mod media;
 pub mod pipeline;
 #[cfg(feature = "resources")]
 pub mod resources;
-#[cfg(feature = "script")]
+#[cfg(feature = "session")]
 pub mod script;
