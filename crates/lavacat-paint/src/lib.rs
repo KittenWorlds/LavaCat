@@ -341,6 +341,63 @@ pub struct Scene {
 }
 
 impl Scene {
+    /// CSS Overflow §2.2. A missing bound retains the command in every tile.
+    /// Compute exact outline-based bounds once per immutable display-list revision.
+    /// Clip stack commands are always retained, preserving every nesting transition.
+    pub fn vertical_bounds(&self) -> Vec<Option<(f32, f32)>> {
+        let mut glyph_bounds = std::collections::HashMap::new();
+        self.commands
+            .iter()
+            .map(|command| {
+                let (min, max) = match command {
+                    Command::PushClip { .. } | Command::PopClip => return None,
+                    Command::DrawText {
+                        glyphs,
+                        baseline,
+                        fonts,
+                        size,
+                        ..
+                    } => {
+                        let mut min = f32::INFINITY;
+                        let mut max = f32::NEG_INFINITY;
+                        for glyph in glyphs {
+                            let Some(font) = fonts.get(glyph.font as usize) else {
+                                continue;
+                            };
+                            let key = (font.id(), font.index(), size.to_bits(), glyph.id);
+                            let bounds = match glyph_bounds.get(&key) {
+                                Some(bounds) => *bounds,
+                                None => {
+                                    let bounds = font.glyph_bounds(glyph.id, *size);
+                                    if glyph_bounds.len() < 65536 {
+                                        glyph_bounds.insert(key, bounds);
+                                    }
+                                    bounds
+                                }
+                            }?;
+                            min = min.min(baseline + glyph.y - bounds[3]);
+                            max = max.max(baseline + glyph.y - bounds[1]);
+                        }
+                        (min, max)
+                    }
+                    Command::StrokeRect { rect, width, .. } => (
+                        rect.y.min(rect.y + rect.height) - width.abs() / 2.0,
+                        rect.y.max(rect.y + rect.height) + width.abs() / 2.0,
+                    ),
+                    Command::FillRect { rect, .. }
+                    | Command::FillRoundedRect { rect, .. }
+                    | Command::StrokeRoundedRect { rect, .. }
+                    | Command::FillGradient { rect, .. }
+                    | Command::DrawImage { rect, .. } => (
+                        rect.y.min(rect.y + rect.height),
+                        rect.y.max(rect.y + rect.height),
+                    ),
+                };
+                (min.is_finite() && max.is_finite()).then_some((min, max))
+            })
+            .collect()
+    }
+
     /// 生成整体平移 `(dx, dy)` 后的场景副本（M6 滚动路径）。
     ///
     /// 页面坐标系场景滚动复用时，origin 平移在发送阶段施加：字形与图片

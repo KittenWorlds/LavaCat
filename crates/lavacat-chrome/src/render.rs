@@ -225,64 +225,6 @@ fn panic_message(payload: Box<dyn std::any::Any + Send>) -> RenderError {
     RenderError::Panicked(message)
 }
 
-// Compute exact outline-based bounds once per immutable display-list revision.
-// Clip stack commands are always retained, preserving every nesting transition.
-fn command_vertical_bounds(scene: &Scene) -> Vec<Option<(f32, f32)>> {
-    use lavacat_paint::Command;
-    let mut glyph_bounds = std::collections::HashMap::new();
-    scene
-        .commands
-        .iter()
-        .map(|command| {
-            let (min, max) = match command {
-                Command::PushClip { .. } | Command::PopClip => return None,
-                Command::DrawText {
-                    glyphs,
-                    baseline,
-                    fonts,
-                    size,
-                    ..
-                } => {
-                    let mut min = f32::INFINITY;
-                    let mut max = f32::NEG_INFINITY;
-                    for glyph in glyphs {
-                        let Some(font) = fonts.get(glyph.font as usize) else {
-                            continue;
-                        };
-                        let key = (font.id(), font.index(), size.to_bits(), glyph.id);
-                        let bounds = match glyph_bounds.get(&key) {
-                            Some(bounds) => *bounds,
-                            None => {
-                                let bounds = font.glyph_bounds(glyph.id, *size);
-                                if glyph_bounds.len() < 65536 {
-                                    glyph_bounds.insert(key, bounds);
-                                }
-                                bounds
-                            }
-                        }?;
-                        min = min.min(baseline + glyph.y - bounds[3]);
-                        max = max.max(baseline + glyph.y - bounds[1]);
-                    }
-                    (min, max)
-                }
-                Command::StrokeRect { rect, width, .. } => (
-                    rect.y.min(rect.y + rect.height) - width.abs() / 2.0,
-                    rect.y.max(rect.y + rect.height) + width.abs() / 2.0,
-                ),
-                Command::FillRect { rect, .. }
-                | Command::FillRoundedRect { rect, .. }
-                | Command::StrokeRoundedRect { rect, .. }
-                | Command::FillGradient { rect, .. }
-                | Command::DrawImage { rect, .. } => (
-                    rect.y.min(rect.y + rect.height),
-                    rect.y.max(rect.y + rect.height),
-                ),
-            };
-            (min.is_finite() && max.is_finite()).then_some((min, max))
-        })
-        .collect()
-}
-
 /// A page layer and viewport layers for CPU bitmap reuse (CSS Overflow 3 §2.2).
 ///
 /// `generation` must change whenever page commands/resources change, including
@@ -347,7 +289,7 @@ impl PageRasterCache {
         if self.key != Some((generation, size.width)) {
             self.tiles.clear();
             self.key = Some((generation, size.width));
-            self.command_bounds = command_vertical_bounds(scene);
+            self.command_bounds = scene.vertical_bounds();
         }
         let origin = origin_y as i32;
         let first = (-origin).div_euclid(TILE_HEIGHT);
