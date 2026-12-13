@@ -580,6 +580,13 @@ pub enum CredentialResponse {
     },
 }
 
+/// The explicit virtual authenticator is limited to loopback DNS origins.
+/// IP literals remain invalid RP IDs (WebAuthn §5.1).
+#[cfg(feature = "test-authenticator")]
+pub fn is_test_origin(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| trustworthy(&u) && u.domain() == Some("localhost"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

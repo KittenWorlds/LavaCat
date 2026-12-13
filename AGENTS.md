@@ -243,6 +243,8 @@ LavaCat/                                # 主仓库 (KittenWorlds/LavaCat)，wor
 | | `scrollbar` | `scrollbar` 滚动几何与拖拽状态机 | ✅ |
 | | `selection` | `selection` 选区状态机、高亮与剪贴板复制（隐含 `pipeline` + `arboard`） | ✅ |
 | | `script` | `script` 页面脚本编排：ScriptHost 装配 + 注入钩子 + 事件间隙任务泵（隐含 `pipeline` + `resources` + 引擎适配 crate） | ✅ |
+| | `webauthn` | 认证器 worker、会话取消和浏览器模态（隐含 `script`） | ✅ |
+| | `test-authenticator` | 仅显式启用的 localhost 测试认证器 | ❌ |
 | | `window` | `app` winit 事件循环 + wgpu 呈现，隐含其余全部模块 | ✅ |
 
 runner 适配 crate（lavacat-jsrt-rquickjs，0.1.2，含 WebAuthn / HTMLMediaElement 绑定）为 workspace member、非 facade 层，不入本表 feature 拆分（允许 unsafe FFI，见 Hard Rules 修订；当前实现实测零 unsafe）。

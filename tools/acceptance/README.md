@@ -43,6 +43,17 @@ tools/acceptance/
     └── legacy/                # 历史轮次页面原样迁入（t3 文本/图片/float，float 冒烟）
 ```
 
+## 浏览器能力
+
+| 路由 | 判据 | 判定方式 |
+| --- | --- | --- |
+| [通行密钥](http://localhost:8472/webauthn.html) | 注册及登录成功，错误 RP 为 SecurityError，取消为 AbortError，无设备为 NotAllowedError | 用 localhost 打开。真机测试安全密钥或 Windows Hello，另测 Esc、点取消与导航。 |
+
+虚拟认证器仅用于本机验收。在同一终端运行
+`LAVACAT_VIRTUAL_AUTHENTICATOR=1 cargo run -p lavacat-chrome --features test-authenticator --bin lavacat`。
+只对 localhost 启用，密钥可预测且仅在进程内保存。更换服务器端口时用相应的
+`http://localhost:端口/webauthn.html`。回环 IP 页虽是安全上下文，不能作 RP ID。
+
 ## 性能回归（2026-11-15）
 
 | 路由 | 判据 | 判定方式 |

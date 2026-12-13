@@ -47,6 +47,8 @@ pub mod scrollbar;
 pub mod selection;
 #[cfg(feature = "ui")]
 pub mod ui;
+#[cfg(feature = "webauthn")]
+pub mod webauthn;
 
 #[cfg(feature = "window")]
 mod app;

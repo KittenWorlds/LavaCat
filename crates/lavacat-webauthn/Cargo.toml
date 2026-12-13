@@ -1,6 +1,6 @@
 [package]
 name = "lavacat-webauthn"
-version = "0.1.2"
+version = "0.1.3"
 description = "Browser WebAuthn client and authenticator boundary"
 edition.workspace = true
 license.workspace = true

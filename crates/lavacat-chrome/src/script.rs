@@ -74,6 +74,36 @@ impl ScriptSession {
         Ok(Self { jsrt })
     }
 
+    /// Set from the browser's final URL before evaluating the first script
+    /// (Secure Contexts §3.1). Never infer it from a page-provided URL.
+    pub fn set_secure_context(&mut self, secure: bool) {
+        self.jsrt.runtime_mut().set_secure_context(secure);
+    }
+
+    /// Pull Web IDL requests for the current HTML event loop turn.
+    pub fn take_requests(&mut self) -> Vec<lavacat_dom::HostRequest> {
+        self.jsrt.runtime_mut().take_requests()
+    }
+
+    /// Queue an owned completion for the next task checkpoint.
+    pub fn complete(&mut self, reply: lavacat_dom::HostCompletion) -> bool {
+        self.jsrt.runtime_mut().complete(reply)
+    }
+
+    /// Update media state before HTML §4.8.11 events are dispatched.
+    pub fn update_media(&mut self, node: NodeId, json: &str) -> Result<(), JsrtError> {
+        self.jsrt.runtime_mut().update_media(node, json)
+    }
+
+    /// Dispatch activation-triggering input from the browser (HTML §6.4).
+    pub fn dispatch_user_input(
+        &self,
+        target: NodeId,
+        event: &mut Event,
+    ) -> Result<bool, JsrtError> {
+        self.jsrt.runtime().dispatch_user_input(target, event)
+    }
+
     /// Refresh the author-sheet input used by the CSSOM getComputedStyle hook
     /// after a host reconciles dynamic style elements. Engine/DOM state and
     /// listener registrations remain intact.
@@ -140,6 +170,27 @@ pub fn install_and_run(
     fetched: &HashMap<String, Vec<u8>>,
     resolve: &dyn Fn(&str) -> Option<String>,
     stylesheets: &[Stylesheet],
+    on_error: impl FnMut(usize, &ScriptError),
+) -> Result<Option<ScriptSession>, JsrtError> {
+    install_for_context(
+        document,
+        scripts,
+        fetched,
+        resolve,
+        stylesheets,
+        false,
+        on_error,
+    )
+}
+
+/// Evaluate document scripts with browser-supplied context (HTML §8.1).
+pub fn install_for_context(
+    document: &Rc<RefCell<Document>>,
+    scripts: &[ScriptResource],
+    fetched: &HashMap<String, Vec<u8>>,
+    resolve: &dyn Fn(&str) -> Option<String>,
+    stylesheets: &[Stylesheet],
+    secure: bool,
     mut on_error: impl FnMut(usize, &ScriptError),
 ) -> Result<Option<ScriptSession>, JsrtError> {
     if scripts.is_empty() {
@@ -160,7 +211,9 @@ pub fn install_and_run(
             }
         };
         if session.is_none() {
-            session = Some(ScriptSession::install(document, stylesheets)?);
+            let mut installed = ScriptSession::install(document, stylesheets)?;
+            installed.set_secure_context(secure);
+            session = Some(installed);
         }
         let installed = session
             .as_mut()
