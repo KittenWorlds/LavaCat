@@ -1,7 +1,7 @@
 [package]
 name = "lavacat-jsrt-rquickjs"
 description = "LavaCat JSRT 的 rquickjs（QuickJS-NG）引擎适配层"
-version = "0.1.1"
+version = "0.1.2"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

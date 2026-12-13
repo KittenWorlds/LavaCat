@@ -31,6 +31,7 @@
 //! [`ScriptError`](lavacat_dom::ScriptError) 类别上抛，不 panic。
 
 mod bindings;
+mod capabilities;
 mod shim;
 
 use std::cell::RefCell;
@@ -53,6 +54,8 @@ pub(crate) type WriteSlot = Rc<RefCell<Option<WriteSink>>>;
 
 /// rquickjs（QuickJS-NG）引擎的 [`ScriptHost`] 实现。
 struct EngineHost {
+    // Persistent values must drop before the owning runtime (rquickjs contract).
+    receiver: Option<capabilities::Receiver>,
     /// 引擎运行时（微任务作业源）。
     rt: Runtime,
     /// 引擎上下文（脚本与绑定所在全局）。
@@ -68,6 +71,8 @@ impl EngineHost {
     fn install(&mut self, gate: &JsrtGate) -> Result<(), JsrtError> {
         bindings::register(&self.ctx, gate, &self.write_slot)
             .and_then(|()| self.ctx.with(|ctx| ctx.eval::<(), _>(shim::SHIM)))
+            .and_then(|()| capabilities::install(&self.ctx, gate))
+            .map(|callback| self.receiver = Some(callback))
             .map_err(|error| {
                 JsrtError::Script(ScriptError::new(
                     ScriptErrorKind::Runtime,
@@ -108,6 +113,26 @@ impl ScriptHost for EngineHost {
             self.installed = true;
         }
         self.eval_inner(source, name)
+    }
+
+    fn complete(&mut self, completion: lavacat_dom::HostCompletion) -> Result<(), ScriptError> {
+        match completion.result {
+            Ok(value) => {
+                capabilities::receive(&self.ctx, &self.receiver, completion.id, &value, "", 0)
+            }
+            Err(error) => capabilities::receive(
+                &self.ctx,
+                &self.receiver,
+                completion.id,
+                "",
+                &format!("{error:?}"),
+                0,
+            ),
+        }
+    }
+
+    fn update_media(&mut self, node: NodeId, json: &str) -> Result<(), ScriptError> {
+        capabilities::receive(&self.ctx, &self.receiver, 0, json, "", node.index())
     }
 
     fn run_microtasks(&mut self, _gate: &JsrtGate) -> Result<(), ScriptError> {
@@ -155,6 +180,7 @@ impl Jsrt {
             runtime: JsrtRuntime::new(
                 document,
                 Box::new(EngineHost {
+                    receiver: None,
                     rt,
                     ctx,
                     installed: false,
@@ -178,6 +204,7 @@ impl Jsrt {
             runtime: JsrtRuntime::from_shared(
                 document,
                 Box::new(EngineHost {
+                    receiver: None,
                     rt,
                     ctx,
                     installed: false,
@@ -203,6 +230,7 @@ impl Jsrt {
             runtime: JsrtRuntime::with_timer_clock(
                 document,
                 Box::new(EngineHost {
+                    receiver: None,
                     rt,
                     ctx,
                     installed: false,

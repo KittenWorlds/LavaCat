@@ -234,7 +234,7 @@ LavaCat/                                # 主仓库 (KittenWorlds/LavaCat)，wor
 | | `script` | `script` 页面脚本编排：ScriptHost 装配 + 注入钩子 + 事件间隙任务泵（隐含 `pipeline` + `resources` + 引擎适配 crate） | ✅ |
 | | `window` | `app` winit 事件循环 + wgpu 呈现，隐含其余全部模块 | ✅ |
 
-runner 适配 crate（lavacat-jsrt-rquickjs，0.1.1）为 workspace member、非 facade 层，不入本表 feature 拆分（允许 unsafe FFI，见 Hard Rules 修订；当前实现实测零 unsafe）。
+runner 适配 crate（lavacat-jsrt-rquickjs，0.1.2，含 WebAuthn / HTMLMediaElement 绑定）为 workspace member、非 facade 层，不入本表 feature 拆分（允许 unsafe FFI，见 Hard Rules 修订；当前实现实测零 unsafe）。
 
 ### Goal-Driven Execution (本轮任务)
 - 每轮任务有显式 `goal.md`，列明任务清单与每个任务的退出条件
