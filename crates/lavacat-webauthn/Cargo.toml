@@ -1,6 +1,6 @@
 [package]
 name = "lavacat-webauthn"
-version = "0.1.1"
+version = "0.1.2"
 description = "Browser WebAuthn client and authenticator boundary"
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,8 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["client", "ctap-hid"]
+default = ["client", "ctap-hid", "platform-windows"]
+platform-windows = ["client", "dep:lavacat-webauthn-native"]
 ctap-hid = ["client", "dep:hidapi", "dep:getrandom"]
 client = ["dep:url", "dep:psl", "dep:base64", "dep:serde", "dep:serde_json",
     "dep:ciborium", "dep:ciborium-ll", "dep:sha2", "dep:p256"]
@@ -28,3 +29,6 @@ p256 = { version = "0.14.0", optional = true, default-features = false, features
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
 hidapi = { version = "2.6.7", default-features = false, features = ["linux-native-basic-udev", "windows-native"], optional = true }
 getrandom = { version = "0.4.3", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+lavacat-webauthn-native = { path = "../lavacat-webauthn-native", version = "0.1.0", optional = true }

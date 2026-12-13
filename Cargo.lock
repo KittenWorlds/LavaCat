@@ -2009,19 +2009,27 @@ dependencies = [
 
 [[package]]
 name = "lavacat-webauthn"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64",
  "ciborium",
  "ciborium-ll",
  "getrandom 0.4.3",
  "hidapi",
+ "lavacat-webauthn-native",
  "p256",
  "psl",
  "serde",
  "serde_json",
  "sha2",
  "url",
+]
+
+[[package]]
+name = "lavacat-webauthn-native"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

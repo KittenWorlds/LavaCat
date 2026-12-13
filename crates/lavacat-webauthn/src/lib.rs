@@ -28,3 +28,8 @@ mod ctap_hid;
     any(target_os = "linux", target_os = "macos", windows)
 ))]
 pub use ctap_hid::UsbAuthenticator;
+
+#[cfg(all(feature = "platform-windows", windows))]
+mod platform_windows;
+#[cfg(all(feature = "platform-windows", windows))]
+pub use platform_windows::WindowsHello;

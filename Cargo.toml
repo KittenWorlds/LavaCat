@@ -13,6 +13,7 @@ members = [
     "crates/lavacat-paint",
     "crates/lavacat-network",
     "crates/lavacat-webauthn",
+    "crates/lavacat-webauthn-native",
     "crates/lavacat-chrome",
 ]
 

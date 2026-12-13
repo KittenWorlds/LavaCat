@@ -78,6 +78,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
+      - name: WebAuthn, mock HID and ES256 vectors
+        run: cargo test --locked -p lavacat-webauthn --all-features
+      - name: Check browser-specific AuthenticationServices SDK bindings
+        if: runner.os == 'macOS'
+        run: xcrun clang -fsyntax-only -fmodules -fobjc-arc -Werror=objc-method-access tools/webauthn/macos-probe.m
       - name: JsRunner native IPC process tests
         if: ${{ !cancelled() }}
         run: cargo test -p lavacat-jsrunner --features process-tests --test process

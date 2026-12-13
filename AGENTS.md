@@ -29,6 +29,7 @@ MusKitty 的**不造轮子**分支。MusKitty 从零手写浏览器核心模块�
 
 WebAuthn（#22）由 `lavacat-webauthn` 负责。禁止在生产缺设备时启用测试认证器。
 保持 `#![forbid(unsafe_code)]`，测试含 `cargo test -p lavacat-webauthn --all-features`。
+Windows FFI 限于非 facade 的 `lavacat-webauthn-native`，逐处 SAFETY 边界见 [平台 ADR](docs/decisions/2026-12-13-webauthn-platform.md)。
 详见 [WebAuthn ADR](docs/decisions/2026-12-13-webauthn.md)。
 
 ## Build & Test Commands
@@ -95,6 +96,7 @@ LavaCat/                                # 主仓库 (KittenWorlds/LavaCat)，wor
 │   ├── lavacat-layout/                 #   盒级布局（taffy 接管盒级几何 + 自研 inline）
 │   ├── lavacat-text/                   #   parley + swash + fontique 封装
 │   ├── lavacat-paint/                  #   vello_cpu + vello_hybrid 双后端封装（隔离渲染线程）
+│   ├── lavacat-webauthn-native/       #   Windows WebAuthn FFI 适配层
 │   ├── lavacat-webauthn/              #   WebAuthn 客户端和认证器
 │   ├── lavacat-network/                #   reqwest 封装（NetworkFetcher trait）
 │   └── lavacat-chrome/                 #   winit 窗口 + 地址栏 + 导航
@@ -226,6 +228,7 @@ LavaCat/                                # 主仓库 (KittenWorlds/LavaCat)，wor
 | lavacat-paint | `cpu` | `VelloCpuRasterizer` + `decode`（`vello_cpu`/`image`） | ✅ |
 | | `gpu` | 预留：`vello_hybrid`，待 chrome 接入 wgpu surface | ❌ 未实现 |
 | lavacat-webauthn | `client` | WebAuthn 选项、origin/RP 检查、认证器接缝和有界 CBOR/COSE | ✅ |
+| | `platform-windows` | Windows Hello（Windows，独立 native 适配，隐含 `client`） | ✅ |
 | | `ctap-hid` | CTAP2 over USB HID（桌面平台，隐含 `client`） | ✅ |
 | | `test-authenticator` | 仅测试用虚拟 ES256 认证器（隐含 `client`） | ❌ |
 | lavacat-network | `fetch` | `ReqwestFetcher` / `NetworkFetcher` | ✅ |

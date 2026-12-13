@@ -1,0 +1,13 @@
+[package]
+name = "lavacat-webauthn-native"
+version = "0.1.0"
+description = "Small native WebAuthn ABI adapter for LavaCat"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+  "Win32_Foundation", "Win32_Networking_WindowsWebServices", "Win32_UI_WindowsAndMessaging"
+] }
