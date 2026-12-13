@@ -255,6 +255,19 @@ pub struct FetchedDocument {
 ///
 /// 抓取失败、非 2xx、响应体超预算时返回用户可读的错误类别串。
 pub fn fetch_document(fetcher: &dyn NetworkFetcher, url: &str) -> Result<FetchedDocument, String> {
+    let (html, base_url) = fetch_main(fetcher, url)?;
+    let document = lavacat_html::parse_document(&html, lavacat_html::ParseOptions::default());
+    let data = fetch_page_data(fetcher, &base_url, &document, html, &mut || {});
+    Ok(FetchedDocument { data, base_url })
+}
+
+/// Fetch and decode just the navigation response. The browser commits the
+/// Fetch final URL as the document origin, then sends (HTML, final URL) to
+/// the page process for HTML §13 parsing and resource discovery.
+///
+/// # Errors
+/// Returns a sanitized category for network, HTTP or body limit failures.
+pub fn fetch_main(fetcher: &dyn NetworkFetcher, url: &str) -> Result<(String, String), String> {
     let request = Request {
         url: url.to_owned(),
         method: Method::Get,
@@ -275,20 +288,7 @@ pub fn fetch_document(fetcher: &dyn NetworkFetcher, url: &str) -> Result<Fetched
     }
     let content_type = content_type_header(&response.headers);
     let decoded = decode_document(content_type, &response.body);
-    let document =
-        lavacat_html::parse_document(&decoded.text, lavacat_html::ParseOptions::default());
-    // 子资源 base = 最终 URL（重定向落点）；mock 后端无重定向时即请求 URL
-    let data = fetch_page_data(
-        fetcher,
-        &response.final_url,
-        &document,
-        decoded.text,
-        &mut || {},
-    );
-    Ok(FetchedDocument {
-        data,
-        base_url: response.final_url,
-    })
+    Ok((decoded.text, response.final_url))
 }
 
 /// 传输失败 → 错误类别文本。
@@ -923,6 +923,19 @@ mod tests {
                 }),
             }
         }
+    }
+
+    #[test]
+    fn navigation_owner_fetches_only_the_response_body() {
+        let fetcher = MockFetcher::new();
+        let address = "https://example.test/start";
+        let html = "<script src='/app.js'></script><img src='logo.png'>";
+        fetcher.serve(address, html.as_bytes());
+        assert_eq!(
+            fetch_main(&fetcher, address).unwrap(),
+            (html.into(), address.into())
+        );
+        assert_eq!(*fetcher.hits.lock().unwrap(), [address]);
     }
 
     fn document(html: &str) -> Document {

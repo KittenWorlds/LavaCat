@@ -110,6 +110,13 @@ pub fn build_page(
     }
 }
 
+/// Replace the author sheets in document order (CSS Cascade §6) before
+/// [`recascade`]. Preserve the page's scroll offsets, image handles and video
+/// metadata across dynamic changes to style elements.
+pub fn replace_stylesheets(page: &mut Page, stylesheets: Vec<Stylesheet>) {
+    page.stylesheets = stylesheets;
+}
+
 /// 按给定视口重新级联：视口单位（vw/vh/vmin/vmax）在 computed 阶段
 /// 折算为绝对 px。resize 后布局前必须调用，否则视口尺寸滞后。
 pub fn recascade(page: &mut Page, viewport: MediaViewport) {

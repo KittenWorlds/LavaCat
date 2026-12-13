@@ -10,3 +10,6 @@ pub mod pipeline;
 pub mod resources;
 #[cfg(feature = "session")]
 pub mod script;
+
+#[cfg(feature = "selection")]
+pub mod selection;
