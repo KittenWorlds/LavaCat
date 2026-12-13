@@ -53,3 +53,25 @@ file descriptor, credential or URL is part of the protocol.
 The workspace lock and all-features deny/about checks cover the Rust graph.
 Synthetic fixtures use the system FFmpeg CLI only for authoring. Regeneration
 is reproducible with the same encoder builds. CI reads the committed files.
+
+## Native adapter
+
+The same custom AVIO callbacks serve the probe and product worker. The only
+local unsafe operation is in the non-facade adapter's `decoder/convert.rs::pcm`.
+rsmpeg has a safe copy for pictures but no equivalent PCM accessor. After a
+successful swresample conversion into a fresh aligned AVFrame, copy exactly
+the checked initialized stereo pairs. The length, stride, sample format,
+alignment and channel count are checked before forming the slice. Neither
+this slice nor its owner crosses the process boundary. All other local adapter
+code denies unsafe. The media facade and both binaries forbid it entirely.
+
+References include FFmpeg 8 [AVIO](https://ffmpeg.org/doxygen/8.0/avio_read_callback_8c-example.html),
+[demuxing](https://ffmpeg.org/doxygen/8.0/group__lavf__decoding.html),
+[send/receive](https://ffmpeg.org/doxygen/8.0/group__lavc__encdec.html) and
+[resampling](https://ffmpeg.org/doxygen/8.0/group__lswr.html).
+Limit streams to eight, coded pictures to 2,073,600 pixels, audio to eight
+input channels, 8–192 kHz and 65,536 samples per block. The output is RGBA8
+and 48 kHz stereo. Mid-stream format changes requiring new presentation
+dimensions fail closed. Limit finite timelines to six hours. Custom seeks go
+back to a keyframe, reset both codecs and the resampler, then discard preroll.
+Null packets drain delayed frames. No codec, demuxer or IO context is shared.

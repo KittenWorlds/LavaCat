@@ -18,6 +18,7 @@ run "${source_video[@]}" "${flags[@]}" -vf setsar=4/3 -c:v libx264 -g 12 -crf 28
 run -f lavfi -i 'testsrc2=s=1280x720:r=30:d=3' "${flags[@]}" \
     -c:v libx264 -g 30 -preset veryfast -b:v 1300k -movflags +faststart -an hd.mp4
 run -f lavfi -i 'smptebars=s=160x90' -frames:v 1 -threads 1 poster.png
+run "${source_video[@]}" "${flags[@]}" -c:v mpeg4 -frames:v 2 -an unlisted.mp4
 head -c 52 av.mp4 > corrupt.mp4
 for fixture in *.mp4 *.webm *.ogg *.png; do
     test "$(wc -c < "$fixture")" -lt 1000000 || exit 1

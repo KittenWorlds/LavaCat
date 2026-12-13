@@ -281,14 +281,12 @@ See `docs/decisions/2026-11-15-jsrunner-process-prototype.md`.
 sibling decoder via private pipes. The native worker never receives a URL.
 See [transport and dependency decisions](docs/decisions/2026-12-13-media-worker.md).
 
-### Original development probe (M0, 2026-12-06)
+### Native media binaries
 
-`tools/media-probe` is a non-facade workspace tool (`lavacat-media-probe`), not
-a production playback capability. Its default is empty; `ffmpeg` gates the native
-probe module and executable (`required-features`). All local code forbids unsafe.
-No product default feature changes. `decode` becomes a default production
-capability when M1 lands; the test tool is not an exception for product features.
-Native three-platform checks are in `.github/workflows/media-probe.yml`; root
-deny/about must cover the all-features dependency graph. See
-`docs/decisions/2026-12-06-media-ffmpeg.md` and
-`docs/media-native-dependencies.md`. Media M1–M5 and issue #23 remain open.
+`tools/media-probe` is a non-facade workspace member. Provision the pinned
+dynamic prefix, then use `cargo build -p lavacat-media-probe --features ffmpeg`
+to build both the diagnostic probe and `lavacat-media-decoder`. The standalone
+native targets use `required-features`. One checked PCM read in the native
+adapter is documented in the transport ADR. The facade remains unsafe-free.
+Run `cargo test -p lavacat-media-probe --all-features` in the native environment.
+See `.github/workflows/media-probe.yml` and `docs/media-native-dependencies.md`.

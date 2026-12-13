@@ -1,21 +1,28 @@
 [package]
 name = "lavacat-media-probe"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish = false
-description = "Development-only custom-AVIO and LGPL provisioning probe for issue 23"
+description = "Native FFmpeg decoder service and custom-AVIO provisioning probe"
+default-run = "media-probe"
 
 [features]
-# This is a validation tool, not an optional production media implementation.
+# The separately provisioned native executables require FFmpeg 8.x headers.
 default = []
-ffmpeg = ["dep:rsmpeg"]
+ffmpeg = ["dep:rsmpeg", "dep:lavacat-media"]
 
 [dependencies]
+lavacat-media = { path = "../../crates/lavacat-media", default-features = false, features = ["decode"], optional = true }
 rsmpeg = { version = "=0.18.0", optional = true, default-features = false, features = ["ffmpeg8", "link_system_ffmpeg"] }
 
 [[bin]]
 name = "media-probe"
 path = "src/main.rs"
+required-features = ["ffmpeg"]
+
+[[bin]]
+name = "lavacat-media-decoder"
+path = "src/worker.rs"
 required-features = ["ffmpeg"]
