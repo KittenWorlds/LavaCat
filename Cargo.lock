@@ -2269,13 +2269,14 @@ dependencies = [
 
 [[package]]
 name = "lavacat-chrome"
-version = "0.1.43"
+version = "0.1.44"
 dependencies = [
  "arboard",
  "image",
  "lavacat-css",
  "lavacat-dom",
  "lavacat-html",
+ "lavacat-jsrunner",
  "lavacat-layout",
  "lavacat-media",
  "lavacat-network",

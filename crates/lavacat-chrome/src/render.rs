@@ -35,6 +35,8 @@ impl std::error::Error for RenderError {}
 enum LayerJob {
     Full(Scene),
     Page(Box<PageFrame>),
+    #[cfg(feature = "runner")]
+    Shared(Box<SharedFrame>),
 }
 
 type Job = (
@@ -80,6 +82,10 @@ impl RenderThread {
                     let result =
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match job {
                             LayerJob::Full(scene) => rasterizer.rasterize(&scene, size),
+                            #[cfg(feature = "runner")]
+                            LayerJob::Shared(frame) => {
+                                frame.rasterize(rasterizer.as_ref(), &mut cache, size)
+                            }
                             LayerJob::Page(frame) => {
                                 render_page_frame(rasterizer.as_ref(), &mut cache, &frame, size)
                             }
@@ -116,7 +122,7 @@ impl RenderThread {
             .send((LayerJob::Full(scene), size, reply))
             .map_err(|std::sync::mpsc::SendError((job, _, _))| match job {
                 LayerJob::Full(scene) => scene,
-                LayerJob::Page(_) => unreachable!("full request"),
+                _ => unreachable!("full request"),
             })
     }
 
@@ -134,7 +140,7 @@ impl RenderThread {
             .send((LayerJob::Page(Box::new(frame)), size, reply))
             .map_err(|std::sync::mpsc::SendError((job, _, _))| match job {
                 LayerJob::Page(frame) => frame,
-                LayerJob::Full(_) => unreachable!("page request"),
+                _ => unreachable!("page request"),
             })
     }
 
@@ -153,6 +159,91 @@ impl RenderThread {
             .recv()
             .map_err(|_| RenderError::Panicked("render thread terminated".to_owned()))?
     }
+}
+
+/// A renderer transaction for one immutable page. Cloning the layout handle
+/// retains a frame credit until the renderer finishes reading it.
+#[cfg(feature = "runner")]
+#[derive(Debug)]
+pub struct SharedFrame {
+    /// Validated display list and resource handles.
+    pub layout: lavacat_jsrunner::LayoutFrame,
+    /// Unique page paint generation, including across process replacement.
+    pub generation: u64,
+    /// Toolbar height minus CSSOM View scrollY.
+    pub origin_y: f32,
+    /// Y coordinate of the unscrolled content viewport.
+    pub viewport_y: f32,
+    /// Current decoded pictures by page-local node number (HTML §4.8.11).
+    pub video: std::collections::HashMap<u64, Arc<lavacat_paint::Image>>,
+    /// Scrollbars, address bar and browser-owned prompts, in window space.
+    pub overlay: Scene,
+}
+
+#[cfg(feature = "runner")]
+impl RenderThread {
+    /// Submit a shared frame without reconstructing the layout tree.
+    pub fn request_shared(
+        &self,
+        frame: SharedFrame,
+        size: Size,
+        reply: std::sync::mpsc::Sender<Result<Pixmap, RenderError>>,
+    ) -> Result<(), RenderError> {
+        self.sender
+            .as_ref()
+            .expect("render thread sender")
+            .send((LayerJob::Shared(Box::new(frame)), size, reply))
+            .map_err(|_| RenderError::Panicked("render thread terminated".into()))
+    }
+}
+
+#[cfg(feature = "runner")]
+impl SharedFrame {
+    fn rasterize(
+        self,
+        backend: &dyn Rasterizer,
+        cache: &mut PageRasterCache,
+        size: Size,
+    ) -> Result<Pixmap, RasterError> {
+        let mut canvas = self.layout.canvas().translated(0., self.viewport_y);
+        if !self.video.is_empty() {
+            // A changing picture invalidates covered tiles each vsync. Submit
+            // the visible range once so one picture is converted only once.
+            let page = self.layout.scene_for_band(
+                -self.origin_y,
+                size.height as f32 - self.origin_y,
+                |id| self.video.get(&id).cloned(),
+            );
+            append_scene(&mut canvas, page.translated(0., self.origin_y));
+            append_scene(&mut canvas, self.overlay);
+            return backend.rasterize(&canvas, size);
+        }
+        let page = cache.tiled(
+            backend,
+            TileSource::Shared(&self.layout),
+            self.generation,
+            size,
+            self.origin_y,
+        )?;
+        let mut result = backend.rasterize(&canvas, size)?;
+        composite(&mut result, &page);
+        if !self.overlay.commands.is_empty() {
+            composite(&mut result, &backend.rasterize(&self.overlay, size)?);
+        }
+        Ok(result)
+    }
+}
+
+#[cfg(feature = "runner")]
+fn append_scene(out: &mut Scene, mut layer: Scene) {
+    let base = out.images.len();
+    for op in &mut layer.commands {
+        if let lavacat_paint::Command::DrawImage { image, .. } = op {
+            *image += base;
+        }
+    }
+    out.images.append(&mut layer.images);
+    out.commands.append(&mut layer.commands);
 }
 
 impl Drop for RenderThread {
@@ -253,9 +344,37 @@ pub struct PageFrame {
 /// versus a single backend pass (Compositing and Blending 1 §5.1 / §10.1).
 #[derive(Debug, Default)]
 pub struct PageRasterCache {
-    key: Option<(u64, u32)>,
+    key: Option<(u64, u32, bool)>,
     command_bounds: Vec<Option<(f32, f32)>>,
     tiles: std::collections::HashMap<i32, Pixmap>,
+}
+
+#[derive(Clone, Copy)]
+enum TileSource<'a> {
+    Local(&'a Scene),
+    #[cfg(feature = "runner")]
+    Shared(&'a lavacat_jsrunner::LayoutFrame),
+}
+
+impl TileSource<'_> {
+    fn band(self, bounds: &[Option<(f32, f32)>], top: f32, bottom: f32) -> Scene {
+        match self {
+            #[cfg(feature = "runner")]
+            Self::Shared(frame) => frame.scene_for_band(top, bottom, |_| None),
+            Self::Local(scene) => Scene {
+                commands: scene
+                    .commands
+                    .iter()
+                    .zip(bounds)
+                    .filter(|(_, bounds)| {
+                        bounds.is_none_or(|(min, max)| max >= top - 1.0 && min <= bottom + 1.0)
+                    })
+                    .map(|(cmd, _)| cmd.clone())
+                    .collect(),
+                images: scene.images.clone(),
+            },
+        }
+    }
 }
 
 impl PageRasterCache {
@@ -266,6 +385,23 @@ impl PageRasterCache {
         &mut self,
         rasterizer: &dyn Rasterizer,
         scene: &Scene,
+        generation: u64,
+        size: Size,
+        origin_y: f32,
+    ) -> Result<Pixmap, RasterError> {
+        self.tiled(
+            rasterizer,
+            TileSource::Local(scene),
+            generation,
+            size,
+            origin_y,
+        )
+    }
+
+    fn tiled(
+        &mut self,
+        rasterizer: &dyn Rasterizer,
+        source: TileSource<'_>,
         generation: u64,
         size: Size,
         origin_y: f32,
@@ -282,14 +418,30 @@ impl PageRasterCache {
             || !origin_y.is_finite()
             || origin_y.fract() != 0.0
             || origin_y.abs() > 1e7
-            || scene.commands.len() > 1_000_000
+            || matches!(source,TileSource::Local(scene) if scene.commands.len()>1_000_000)
         {
-            return rasterizer.rasterize(&scene.translated(0.0, origin_y), size);
+            let layer = match source {
+                TileSource::Local(scene) => scene.translated(0., origin_y),
+                #[cfg(feature = "runner")]
+                TileSource::Shared(layout) => layout
+                    .scene_for_band(-origin_y, size.height as f32 - origin_y, |_| None)
+                    .translated(0., origin_y),
+            };
+            return rasterizer.rasterize(&layer, size);
         }
-        if self.key != Some((generation, size.width)) {
+        let key = (
+            generation,
+            size.width,
+            matches!(source, TileSource::Local(_)),
+        );
+        if self.key != Some(key) {
             self.tiles.clear();
-            self.key = Some((generation, size.width));
-            self.command_bounds = scene.vertical_bounds();
+            self.key = Some(key);
+            self.command_bounds = match source {
+                TileSource::Local(scene) => scene.vertical_bounds(),
+                #[cfg(feature = "runner")]
+                TileSource::Shared(_) => Vec::new(),
+            };
         }
         let origin = origin_y as i32;
         let first = (-origin).div_euclid(TILE_HEIGHT);
@@ -304,20 +456,7 @@ impl PageRasterCache {
         for index in first..=last {
             if let std::collections::hash_map::Entry::Vacant(entry) = self.tiles.entry(index) {
                 let top = (index * TILE_HEIGHT) as f32;
-                let visible = Scene {
-                    commands: scene
-                        .commands
-                        .iter()
-                        .zip(&self.command_bounds)
-                        .filter(|(_, bounds)| {
-                            bounds.is_none_or(|(min, max)| {
-                                max >= top - 1.0 && min <= top + TILE_HEIGHT as f32 + 1.0
-                            })
-                        })
-                        .map(|(command, _)| command.clone())
-                        .collect(),
-                    images: scene.images.clone(),
-                };
+                let visible = source.band(&self.command_bounds, top, top + TILE_HEIGHT as f32);
                 let tile = rasterizer.rasterize(
                     &visible.translated(0.0, -top),
                     Size {

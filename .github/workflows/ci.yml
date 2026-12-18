@@ -95,6 +95,15 @@ jobs:
       - name: JsRunner native IPC process tests
         if: ${{ !cancelled() }}
         run: cargo test -p lavacat-jsrunner --features process-tests --test process
+      - name: Check shared frame pixels in the window renderer
+        shell: bash
+        run: |
+          cargo build --locked -p lavacat-jsrunner --no-default-features --features quickjs --bin lavacat-jsrunner-quickjs
+          export LAVACAT_TEST_RUNNER="$PWD/target/debug/lavacat-jsrunner-quickjs"
+          if [ "$RUNNER_OS" = Windows ]; then
+            export LAVACAT_TEST_RUNNER="$(cygpath -w "$LAVACAT_TEST_RUNNER.exe")"
+          fi
+          cargo test --locked -p lavacat-chrome --test shared_frame -- --include-ignored
 
   # ---------- 依赖安全 / 许可证门禁（cargo-deny）----------
   deny:
