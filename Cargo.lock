@@ -2302,7 +2302,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-dom"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "serde",
  "serde_json",
@@ -2336,7 +2336,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-jsrunner"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "ipc-channel",
  "lavacat-css",
@@ -2397,7 +2397,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-page"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "image",
  "lavacat-css",

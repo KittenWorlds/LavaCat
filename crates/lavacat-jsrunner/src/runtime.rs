@@ -218,10 +218,16 @@ impl State {
                 Ok(Response::Ack)
             }
             Request::Suspend => {
+                if let Some(page) = self.browser.as_mut() {
+                    page.freeze(true);
+                }
                 self.suspended = true;
                 Ok(Response::Ack)
             }
             Request::Resume => {
+                if let Some(page) = self.browser.as_mut() {
+                    page.freeze(false);
+                }
                 self.suspended = false;
                 Ok(Response::Ack)
             }

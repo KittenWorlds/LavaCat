@@ -319,6 +319,12 @@ impl JsrtRuntime {
             .map_err(JsrtError::Script)
     }
 
+    /// Pause or resume the active-document clock (HTML §8.6). The owner
+    /// also stops pumping tasks while this document is suspended.
+    pub fn freeze_timers(&mut self, frozen: bool) {
+        self.state.borrow_mut().timers.freeze(frozen);
+    }
+
     /// Capture same-engine recovery data between HTML §8 tasks. Closures,
     /// native objects, activation and outstanding host operations are excluded.
     pub fn save_state(&mut self) -> Result<String, JsrtError> {

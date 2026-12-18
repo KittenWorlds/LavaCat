@@ -61,6 +61,18 @@ fn check_viewport(viewport: [f32; 2]) -> Result<(), RunnerError> {
 }
 
 impl Browser {
+    pub(super) fn freeze(&mut self, frozen: bool) {
+        if let Some(js) = self.script.as_mut() {
+            js.freeze_timers(frozen);
+        }
+        if frozen {
+            self.press = None;
+            self.selection.finish();
+        } else {
+            self.repaint = true;
+        }
+    }
+
     pub(super) fn open(nav: Navigation, factory: RealmFactory) -> Result<Self, RunnerError> {
         check_viewport(nav.viewport)?;
         let fetcher = CachedFetcher::new(

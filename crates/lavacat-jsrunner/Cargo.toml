@@ -1,6 +1,6 @@
 [package]
 name = "lavacat-jsrunner"
-version = "0.1.6"
+version = "0.1.7"
 description = "Isolated page processes and immutable shared layout frames"
 edition.workspace = true
 license.workspace = true
