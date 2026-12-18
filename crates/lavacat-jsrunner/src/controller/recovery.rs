@@ -7,7 +7,7 @@ use crate::protocol::PageBackup;
 pub(super) struct Recovery {
     pub(super) pending: bool,
     updated: Option<Instant>,
-    backup: Option<PageBackup>,
+    pub(super) backup: Option<PageBackup>,
 }
 
 impl RunnerController {

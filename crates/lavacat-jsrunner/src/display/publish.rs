@@ -28,6 +28,10 @@ pub(crate) struct Publisher {
 }
 
 impl Publisher {
+    pub(crate) fn usage(&self) -> (usize, usize) {
+        (self.bytes, self.slots.iter().flatten().count())
+    }
+
     pub fn release(&mut self, released: Vec<(u8, u64)>) -> Result<(), RunnerError> {
         for (index, sequence) in released {
             let slot = self

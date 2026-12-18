@@ -549,3 +549,78 @@ fn browser_hang_recovers_from_the_previous_task_boundary() {
     assert!(text(&frame).contains("good"));
     assert!(!text(&frame).contains("bad"));
 }
+
+#[test]
+fn background_tabs_consolidate_in_separate_arenas_and_resume_independently() {
+    use lavacat_jsrunner::BackgroundPool;
+    let mut pool = BackgroundPool::new(executable(), Duration::from_secs(10));
+    assert!(pool.is_empty());
+    let mut first = controller();
+    let opened=first.open_page(nav("<p id=m>first</p><script>var counter=0; document.addEventListener('keydown',()=>document.getElementById('m').textContent='a'+(++counter))</script>")).unwrap();
+    let usage = first.usage().unwrap();
+    assert_eq!(usage.documents, 1);
+    assert_eq!(usage.retained_frames, 1);
+    assert!(usage.asset_bytes > 0);
+    drop(opened);
+    let _ = first.turn(vec![key(1, "x", KeyAction::None)]).unwrap();
+    assert_eq!(first.usage().unwrap().retained_frames, 0);
+    pool.park(1, &mut first).unwrap();
+    assert!(first.process_id().is_none());
+    let pid = pool.process_id().unwrap();
+    let mut second = controller();
+    second.open_page(nav("<p id=m>second</p>")).unwrap();
+    assert!(pool.park(1, &mut second).is_err());
+    assert!(second.heartbeat().is_ok());
+    pool.park(2, &mut second).unwrap();
+    assert_eq!(pool.process_id(), Some(pid));
+    assert_eq!(pool.usage().unwrap().documents, 2);
+    assert_eq!(pool.usage().unwrap().frames, 0);
+    assert!(pool.promote(3).is_err());
+    let (mut active, update) = pool.promote(1).unwrap();
+    assert_ne!(active.process_id(), Some(pid));
+    assert_eq!(pool.usage().unwrap().documents, 1);
+    assert!(text(&update.frame.unwrap()).contains("a1"));
+    assert!(
+        text(
+            &active
+                .turn(vec![key(2, "z", KeyAction::None)])
+                .unwrap()
+                .frame
+                .unwrap()
+        )
+        .contains("a2")
+    );
+    let (last, update) = pool.promote(2).unwrap();
+    assert_eq!(last.process_id(), Some(pid));
+    assert!(text(&update.frame.unwrap()).contains("second"));
+    assert!(pool.is_empty() && pool.process_id().is_none());
+}
+
+#[test]
+fn pool_rebuilds_after_memory_pressure_and_rejects_overflow_without_losing_a_tab() {
+    use lavacat_jsrunner::{BackgroundPool, MAX_BACKGROUND_PAGES};
+    let mut pool = BackgroundPool::new(executable(), Duration::from_secs(10));
+    for id in 0..MAX_BACKGROUND_PAGES as u64 {
+        let mut page = controller();
+        page.open_page(nav(&format!("<p>tab{id}</p>"))).unwrap();
+        pool.park(id, &mut page).unwrap();
+    }
+    let mut extra = controller();
+    extra.open_page(nav("<p>extra</p>")).unwrap();
+    assert!(pool.park(10, &mut extra).is_err());
+    extra.heartbeat().unwrap();
+    let before = pool.process_id();
+    pool.release();
+    assert!(pool.process_id().is_none());
+    assert_eq!(pool.usage().unwrap().documents, MAX_BACKGROUND_PAGES);
+    assert_ne!(pool.process_id(), before);
+    assert!(!pool.remove(123));
+    assert!(pool.remove(0));
+    assert_eq!(pool.len(), MAX_BACKGROUND_PAGES - 1);
+    pool.release();
+    let (_, update) = pool.promote(1).unwrap();
+    assert!(text(&update.frame.unwrap()).contains("tab1"));
+    let mut unavailable = BackgroundPool::new("not-a-real-lavacat-runner", Duration::from_secs(2));
+    assert!(unavailable.park(12, &mut extra).is_err());
+    assert!(extra.turn(vec![]).is_ok());
+}

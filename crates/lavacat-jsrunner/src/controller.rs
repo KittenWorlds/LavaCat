@@ -1,7 +1,9 @@
+mod pool;
 mod recovery;
 use crate::protocol::{Bootstrap, Envelope, Request, Response};
 use crate::{ABI_VERSION, LayoutFrame, RunnerError, error};
 use ipc_channel::ipc::{self, IpcSender};
+pub use pool::BackgroundPool;
 use std::{
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
@@ -314,6 +316,14 @@ impl RunnerController {
         self.suspended = false;
         Ok(())
     }
+    /// Query the page count, live frame slots and resource usage of an instance.
+    pub fn usage(&mut self) -> Result<crate::Usage, RunnerError> {
+        match self.request(Request::Status)? {
+            Response::Status(usage) => Ok(usage),
+            _ => Err(error("expected instance usage")),
+        }
+    }
+
     /// Explicit health probe. An unresponsive child is terminated on timeout.
     pub fn heartbeat(&mut self) -> Result<(), RunnerError> {
         self.ack(Request::Heartbeat)?;

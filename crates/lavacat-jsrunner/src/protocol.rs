@@ -10,6 +10,14 @@ pub(crate) struct Bootstrap {
 pub(crate) enum Request {
     Open(Navigation),
     SavePage,
+    Park {
+        tab: u64,
+        backup: PageBackup,
+        same_engine: bool,
+    },
+    Promote(u64),
+    Remove(u64),
+    Status,
     RestorePage {
         backup: PageBackup,
         same_engine: bool,
@@ -43,6 +51,7 @@ pub(crate) enum Response {
         capabilities: Vec<String>,
     },
     Ack,
+    Status(Usage),
     Frame(Published),
     Page(Box<PageReply>),
     Saved(PageBackup),
@@ -237,4 +246,19 @@ pub(crate) struct PageReply {
 pub(crate) struct PageBackup {
     pub resources: IpcSharedMemory,
     pub state: IpcSharedMemory,
+}
+
+/// Process resources reported without URLs, page content or device data.
+#[derive(Default, Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct Usage {
+    /// Number of distinct document arenas.
+    pub documents: usize,
+    /// Page-local arena nodes, including detached nodes.
+    pub dom_nodes: usize,
+    /// Unique paint asset bytes in this instance.
+    pub asset_bytes: usize,
+    /// Immutable frames awaiting a final-reader acknowledgement.
+    pub retained_frames: usize,
+    /// Number of frames published since process creation.
+    pub frames: u64,
 }

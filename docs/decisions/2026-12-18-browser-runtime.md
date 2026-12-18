@@ -49,3 +49,22 @@ the source. A positive acknowledgement releases the old process immediately,
 while mapped frames stay valid until the final reader drops them. There is
 no fixed two-second sleep. A crash restarts the same distribution, retaining
 the previous committed checkpoint until a fresh frame and backup are ready.
+
+## Inactive pages (OQ-2 and OQ-6)
+
+A foreground tab has a dedicated process. On switching away, freeze the
+active-document clock (HTML §8.6) and import a checkpoint into a shared
+background process with up to four independent document arenas and realms.
+The policy chooses the background executable when creating the pool. No
+inputs, device operations or frame publications are scheduled there. The
+source retires only after the destination acknowledges ownership. Failure
+resumes the foreground clock and leaves the original process available.
+
+The controller retains opaque recovery mappings per tab. Under memory
+pressure the pool can release its process and recreate it offline. A page
+returning to the foreground uses its original distribution. If it is the
+last page and that distribution matches the pool, the process can become
+the dedicated foreground instance. Otherwise spawn a dedicated instance and
+remove the old arena after success. Usage reports contain arena counts,
+node counts, pinned paint asset bytes, outstanding frame slots and sequence,
+without URLs, input data, credentials or document text.

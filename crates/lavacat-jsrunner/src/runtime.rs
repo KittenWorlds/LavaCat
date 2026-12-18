@@ -41,6 +41,7 @@ pub fn serve(engine: &str, factory: RealmFactory) -> Result<(), RunnerError> {
         factory,
         page: None,
         browser: None,
+        parked: Default::default(),
         script: None,
         css: String::new(),
         suspended: false,
@@ -68,6 +69,7 @@ struct State {
     factory: RealmFactory,
     page: Option<pipeline::Page>,
     browser: Option<Browser>,
+    parked: std::collections::BTreeMap<u64, Browser>,
     script: Option<ScriptSession>,
     css: String,
     suspended: bool,
@@ -93,6 +95,58 @@ impl State {
         match request {
             Request::Open(_) | Request::Turn(_) if self.suspended => {
                 Err(error("runner is suspended"))
+            }
+            Request::Status => {
+                let (asset_bytes, retained_frames) = self.publisher.usage();
+                let docs = self.browser.iter().chain(self.parked.values());
+                let usage = crate::Usage {
+                    documents: docs.clone().count() + usize::from(self.page.is_some()),
+                    dom_nodes: docs.map(Browser::nodes).sum::<usize>()
+                        + self
+                            .page
+                            .as_ref()
+                            .map_or(0, |p| p.document.borrow().node_count()),
+                    asset_bytes,
+                    retained_frames,
+                    frames: self.sequence,
+                };
+                Ok(Response::Status(usage))
+            }
+            Request::Park {
+                tab,
+                backup,
+                same_engine,
+            } => {
+                if self.browser.is_some()
+                    || self.page.is_some()
+                    || self.parked.len() >= crate::MAX_BACKGROUND_PAGES
+                    || self.parked.contains_key(&tab)
+                {
+                    return Err(error("invalid background slot"));
+                }
+                let mut page = Browser::restore(backup, same_engine, self.factory)?;
+                page.freeze(true);
+                self.parked.insert(tab, page);
+                Ok(Response::Ack)
+            }
+            Request::Remove(tab) => {
+                self.parked
+                    .remove(&tab)
+                    .ok_or_else(|| error("unknown background tab"))?;
+                Ok(Response::Ack)
+            }
+            Request::Promote(tab) => {
+                if self.parked.len() != 1 {
+                    return Err(error("promote requires a dedicated process"));
+                }
+                let mut page = self
+                    .parked
+                    .remove(&tab)
+                    .ok_or_else(|| error("unknown background tab"))?;
+                page.freeze(false);
+                let next = page.turn(vec![], &mut self.publisher, &mut self.sequence)?;
+                self.browser = Some(page);
+                Ok(Response::Page(Box::new(next)))
             }
             Request::SavePage => {
                 let page = self
@@ -359,6 +413,7 @@ mod tests {
             factory: crate::quickjs,
             page: None,
             browser: None,
+            parked: Default::default(),
             script: None,
             css: String::new(),
             suspended: false,
