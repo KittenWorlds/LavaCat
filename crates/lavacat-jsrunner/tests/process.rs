@@ -206,3 +206,204 @@ fn handoff_between_independent_engines_keeps_dom_without_migrating_heap() {
     assert!(text(&runner.layout(320., 240.).unwrap()).contains("from Boa"));
     assert!(text(&original).contains("from QuickJS"));
 }
+
+use lavacat_jsrunner::{
+    Cursor, Input, KeyAction, KeyInput, Modifiers, Navigation, Pointer, PointerPhase,
+};
+
+fn nav(html: &str) -> Navigation {
+    Navigation {
+        html: html.into(),
+        base_url: "https://example.test/path/landing".into(),
+        secure: true,
+        viewport: [400., 300.],
+    }
+}
+fn pointer(phase: PointerPhase) -> Input {
+    Input::Pointer(
+        phase,
+        Pointer {
+            client: [14., 15.],
+            ..Default::default()
+        },
+    )
+}
+fn key(serial: u64, name: &str, action: KeyAction) -> Input {
+    Input::Key(KeyInput {
+        serial,
+        key: name.to_string(),
+        code: format!("Key{}", name.to_ascii_uppercase()),
+        down: true,
+        repeat: false,
+        modifiers: Modifiers {
+            ctrl: !matches!(action, KeyAction::None),
+            ..Default::default()
+        },
+        action,
+    })
+}
+fn wheel(pixels: f32) -> Input {
+    Input::Wheel {
+        at: Pointer {
+            client: [14., 15.],
+            ..Default::default()
+        },
+        delta: [0., f64::from(pixels)],
+        lines: false,
+        pixels,
+    }
+}
+
+#[test]
+fn browser_runs_html_lifecycle_and_cancelable_input_in_each_distribution() {
+    for path in [executable(), env!("CARGO_BIN_EXE_lavacat-jsrunner-boa")] {
+        let mut runner = RunnerController::spawn(path, Duration::from_secs(12)).unwrap();
+        let opened=runner.open_page(nav(r#"
+        <title>Runner</title><link rel=icon href="logo.ico">
+        <style>body {margin:0} a{display:block;width:200px;height:60px}</style>
+        <a href='next' id=link>start</a><div id=msg></div>
+        <script>
+        var el=document.getElementById('msg');
+        var link=document.getElementById('link');
+        document.addEventListener('DOMContentLoaded',()=>el.textContent='DOM');
+        document.addEventListener('load',()=>el.textContent+='-load');
+        document.addEventListener('wheel',e=>{if(e.deltaY===10)e.preventDefault()});
+        document.addEventListener('keydown',e=>{
+            if(e.key==='b' && e.code==='KeyB') { e.preventDefault(); el.textContent='KeyB'; }
+        });
+        link.addEventListener('click',e=>{
+            e.preventDefault();
+            el.textContent='clicked'+e.clientX;
+            PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().then(ok=>el.textContent='available'+ok);
+        });
+        </script>"#)).unwrap();
+        assert_eq!(opened.effects.title.as_deref(), Some("Runner"));
+        assert_eq!(
+            opened.effects.favicon.as_deref(),
+            Some("https://example.test/path/logo.ico")
+        );
+        assert_eq!(opened.effects.script_errors, 0);
+        assert!(text(opened.frame.as_ref().unwrap()).contains("DOM-load"));
+        let effects = runner
+            .turn(vec![pointer(PointerPhase::Move), wheel(10.), wheel(8.)])
+            .unwrap();
+        assert!(effects.frame.is_none());
+        assert_eq!(effects.effects.cursor, Some(Cursor::Link));
+        assert_eq!(effects.effects.scroll_by, 8.);
+        let mut click = runner
+            .turn(vec![pointer(PointerPhase::Down), pointer(PointerPhase::Up)])
+            .unwrap();
+        assert!(click.effects.navigate.is_none());
+        let req = click.effects.requests.pop().unwrap();
+        assert!(req.user_activation);
+        assert_eq!(req.operation, lavacat_dom::HostOperation::PlatformAvailable);
+        assert!(text(&click.frame.unwrap()).contains("clicked14"));
+        let response = runner
+            .turn(vec![Input::Complete(lavacat_dom::HostCompletion {
+                id: req.id,
+                result: Ok("true".into()),
+            })])
+            .unwrap();
+        assert!(text(&response.frame.unwrap()).contains("availabletrue"));
+        let update = runner
+            .turn(vec![
+                key(5, "b", KeyAction::None),
+                key(6, "a", KeyAction::SelectAll),
+                key(7, "c", KeyAction::Copy),
+            ])
+            .unwrap();
+        assert_eq!(update.effects.keys[0], (5, false, None));
+        assert!(
+            update.effects.keys[2]
+                .2
+                .as_deref()
+                .unwrap()
+                .contains("KeyB")
+        );
+        assert_eq!(update.effects.script_errors, 0);
+        assert!(text(&update.frame.unwrap()).contains("KeyB"));
+        assert!(text(opened.frame.as_ref().unwrap()).contains("DOM-load"));
+        runner.suspend().unwrap();
+        assert!(runner.turn(vec![]).is_err());
+        runner.resume().unwrap();
+        assert!(runner.turn(vec![Input::Resize([0., 300.])]).is_err());
+        let resized = runner.turn(vec![Input::Resize([320., 240.])]).unwrap();
+        assert_eq!(resized.frame.unwrap().viewport(), [320., 240.]);
+    }
+}
+
+#[test]
+fn browser_hit_testing_navigation_and_scroll_chaining_are_runner_local() {
+    let mut runner = controller();
+    let update=runner.open_page(nav(r#"<style>body{margin:0}a{display:block;height:80px}div{height:40px;width:200px;overflow:auto}</style><div><a href="../done">scroll</a></div>"#)).unwrap();
+    let frame = update.frame.unwrap();
+    let (node, _, _, max) = frame.scroll_areas().next().unwrap();
+    assert!(max >= 40.);
+    assert_eq!(
+        runner
+            .turn(vec![pointer(PointerPhase::Down), pointer(PointerPhase::Up)])
+            .unwrap()
+            .effects
+            .navigate
+            .as_deref(),
+        Some("https://example.test/done")
+    );
+    let moved = runner.turn(vec![wheel(8.)]).unwrap();
+    assert_eq!(moved.effects.scroll_by, 0.);
+    assert_eq!(moved.frame.unwrap().scroll_areas().next().unwrap().2, 8.);
+    let clamped = runner
+        .turn(vec![Input::ScrollContainer(node, max + 100.), wheel(5.)])
+        .unwrap();
+    assert_eq!(clamped.frame.unwrap().scroll_areas().next().unwrap().2, max);
+    assert_eq!(clamped.effects.scroll_by, 5.);
+    let canceled = runner
+        .turn(vec![
+            pointer(PointerPhase::Down),
+            Input::CancelPointer,
+            pointer(PointerPhase::Up),
+        ])
+        .unwrap();
+    assert_eq!(canceled.effects.navigate, None);
+}
+
+#[test]
+fn browser_media_state_and_completions_precede_the_next_task() {
+    let mut runner = controller();
+    let update = runner
+        .open_page(nav(
+            r#"<div id=status>before</div><video id=v src='clip.mp4'></video>
+      <script>
+        var v = document.getElementById('v'), status = document.getElementById('status');
+        v.addEventListener('loadedmetadata',()=>status.textContent=String(v.videoWidth));
+        v.addEventListener('play',()=>status.textContent+='play');
+        v.play().then(()=>status.textContent+='done');
+      </script>"#,
+        ))
+        .unwrap();
+    let element = &update.effects.media.as_ref().unwrap()[0];
+    assert_eq!(element.urls, ["https://example.test/path/clip.mp4"]);
+    let request = &update.effects.requests[0];
+    assert_eq!(request.operation, lavacat_dom::HostOperation::Media);
+    assert!(!request.user_activation);
+    let media = |event: Option<&str>| {
+        Input::Media(lavacat_page::media::MediaTask {
+            node: element.node,
+            json: r#"{"videoWidth":160,"videoHeight":90}"#.into(),
+            event: event.map(String::from),
+            size: Some([160, 90]),
+            show_frame: true,
+        })
+    };
+    let out = runner
+        .turn(vec![
+            media(Some("loadedmetadata")),
+            Input::Complete(lavacat_dom::HostCompletion {
+                id: request.id,
+                result: Ok("null".into()),
+            }),
+            media(Some("play")),
+        ])
+        .unwrap();
+    assert!(text(&out.frame.unwrap()).contains("160doneplay"));
+    assert!(runner.turn(vec![media(None)]).unwrap().frame.is_none());
+}

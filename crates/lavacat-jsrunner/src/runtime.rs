@@ -3,7 +3,9 @@ use crate::snapshot::{LayoutNode, LayoutSnapshot};
 use crate::{ABI_VERSION, MAX_SNAPSHOT_BYTES, RunnerError, error};
 use ipc_channel::ipc::IpcOneShotServer;
 use lavacat_css::{MediaViewport, Stylesheet};
+mod browser;
 mod ir;
+use browser::Browser;
 use ir::{export, import};
 use lavacat_dom::{Document, Event, NodeId};
 use lavacat_page::{pipeline, script::ScriptSession};
@@ -32,12 +34,13 @@ pub fn serve(engine: &str, factory: RealmFactory) -> Result<(), RunnerError> {
         .send(Response::Hello {
             abi: ABI_VERSION,
             engine: engine.into(),
-            capabilities: vec!["dom-ir-v2".into(), "layout-ir-v2".into()],
+            capabilities: vec!["dom-ir-v2".into(), "layout-ir-v2".into(), "page-v1".into()],
         })
         .map_err(error)?;
     let mut state = State {
         factory,
         page: None,
+        browser: None,
         script: None,
         css: String::new(),
         suspended: false,
@@ -64,6 +67,7 @@ pub fn serve(engine: &str, factory: RealmFactory) -> Result<(), RunnerError> {
 struct State {
     factory: RealmFactory,
     page: Option<pipeline::Page>,
+    browser: Option<Browser>,
     script: Option<ScriptSession>,
     css: String,
     suspended: bool,
@@ -79,6 +83,7 @@ impl State {
             &sheets,
         );
         let page = pipeline::build_page(page.document, sheets, page.images);
+        self.browser = None;
         self.page = Some(page);
         self.script = Some(session);
         self.css = css;
@@ -86,6 +91,25 @@ impl State {
     }
     fn handle(&mut self, request: Request) -> Result<Response, RunnerError> {
         match request {
+            Request::Open(_) | Request::Turn(_) if self.suspended => {
+                Err(error("runner is suspended"))
+            }
+            Request::Open(nav) => {
+                let mut browser = Browser::open(nav, self.factory)?;
+                let next = browser.turn(vec![], &mut self.publisher, &mut self.sequence)?;
+                self.page = None;
+                self.script = None;
+                self.browser = Some(browser);
+                Ok(Response::Page(Box::new(next)))
+            }
+            Request::Turn(inputs) => {
+                let browser = self
+                    .browser
+                    .as_mut()
+                    .ok_or_else(|| error("no browser context"))?;
+                let next = browser.turn(inputs, &mut self.publisher, &mut self.sequence)?;
+                Ok(Response::Page(Box::new(next)))
+            }
             Request::Create { html, css } => {
                 if html.len() > 4 * 1024 * 1024 || css.len() > 1024 * 1024 {
                     return Err(error("context input exceeds budget"));
@@ -148,29 +172,15 @@ impl State {
                 pipeline::recascade(page, MediaViewport { width, height });
                 let root = pipeline::layout_page(page, &self.shaper, width)
                     .ok_or_else(|| error("no layout root"))?;
-                let mut nodes = Vec::new();
-                flatten(&root, u32::MAX, [0.0, 0.0], &mut nodes, &mut 0)?;
-                self.sequence = self
-                    .sequence
-                    .checked_add(1)
-                    .ok_or_else(|| error("frame sequence exhausted"))?;
-                let snapshot = LayoutSnapshot {
-                    abi: ABI_VERSION,
-                    sequence: self.sequence,
-                    width,
-                    height,
-                    nodes,
-                    display: Default::default(),
-                };
-                let (scene, video) = lavacat_page::media::scene(page, &root, &[]);
-                let canvas = lavacat_paint::Scene {
-                    commands: pipeline::canvas_background_commands(page, width, height),
-                    ..Default::default()
-                };
-                let areas = pipeline::collect_container_scroll_areas(&root, &page.scroll_offsets);
-                self.publisher
-                    .publish(snapshot, scene, canvas, &video, areas)
-                    .map(Response::Frame)
+                publish(
+                    page,
+                    &root,
+                    [width, height],
+                    &[],
+                    &mut self.publisher,
+                    &mut self.sequence,
+                )
+                .map(Response::Frame)
             }
             Request::Export => {
                 let page = self.page.as_ref().ok_or_else(|| error("no context"))?;
@@ -203,6 +213,36 @@ impl State {
             Request::Shutdown => unreachable!(),
         }
     }
+}
+
+fn publish(
+    page: &pipeline::Page,
+    root: &lavacat_layout::Fragment,
+    [width, height]: [f32; 2],
+    highlights: &[lavacat_layout::Rect],
+    publisher: &mut crate::display::Publisher,
+    sequence: &mut u64,
+) -> Result<crate::protocol::Published, RunnerError> {
+    let mut nodes = Vec::new();
+    flatten(root, u32::MAX, [0.0, 0.0], &mut nodes, &mut 0)?;
+    *sequence = sequence
+        .checked_add(1)
+        .ok_or_else(|| error("frame sequence exhausted"))?;
+    let snapshot = LayoutSnapshot {
+        abi: ABI_VERSION,
+        sequence: *sequence,
+        width,
+        height,
+        nodes,
+        display: Default::default(),
+    };
+    let (scene, video) = lavacat_page::media::scene(page, root, highlights);
+    let canvas = lavacat_paint::Scene {
+        commands: pipeline::canvas_background_commands(page, width, height),
+        ..Default::default()
+    };
+    let areas = pipeline::collect_container_scroll_areas(root, &page.scroll_offsets);
+    publisher.publish(snapshot, scene, canvas, &video, areas)
 }
 
 fn author_sheets(document: &Document, css: &str) -> Vec<Stylesheet> {
@@ -296,6 +336,7 @@ mod tests {
         State {
             factory: crate::quickjs,
             page: None,
+            browser: None,
             script: None,
             css: String::new(),
             suspended: false,

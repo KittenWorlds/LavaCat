@@ -7,6 +7,9 @@
 mod controller;
 mod display;
 mod protocol;
+pub use protocol::{
+    Cursor, Input, KeyAction, KeyInput, Modifiers, Navigation, PageEffects, Pointer, PointerPhase,
+};
 #[cfg(feature = "service")]
 mod runtime;
 #[cfg(feature = "service")]
@@ -15,11 +18,11 @@ pub use runtime::{RealmFactory, serve};
 mod snapshot;
 
 #[cfg(feature = "controller")]
-pub use controller::RunnerController;
+pub use controller::{PageUpdate, RunnerController};
 pub use snapshot::{LayoutFrame, LayoutNodeView};
 
 /// Protocol ABI. A distribution must agree before a context can be created.
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 4;
 /// Maximum simultaneously retained layout frames per process.
 pub const FRAME_SLOTS: usize = 3;
 /// Limit for immutable layout frames / DOM checkpoints.

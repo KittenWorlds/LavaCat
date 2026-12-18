@@ -2336,7 +2336,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-jsrunner"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "ipc-channel",
  "lavacat-css",
@@ -2345,6 +2345,7 @@ dependencies = [
  "lavacat-jsrt-boa",
  "lavacat-jsrt-rquickjs",
  "lavacat-layout",
+ "lavacat-network",
  "lavacat-page",
  "lavacat-paint",
  "lavacat-text",

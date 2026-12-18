@@ -125,7 +125,8 @@ impl RunnerController {
             } if abi == ABI_VERSION
                 && !engine.is_empty()
                 && capabilities.iter().any(|s| s == "dom-ir-v2")
-                && capabilities.iter().any(|s| s == "layout-ir-v2") =>
+                && capabilities.iter().any(|s| s == "layout-ir-v2")
+                && capabilities.iter().any(|s| s == "page-v1") =>
             {
                 controller.engine = engine
             }
@@ -246,7 +247,7 @@ impl RunnerController {
         self.checkpoint()
     }
     /// Dispatch a basic bubbling/cancelable Event to a page-local node identity.
-    /// Typed pointer/key payloads and renderer hit testing are not yet integrated.
+    /// The browser uses [`Self::turn`] for typed native input and hit testing.
     pub fn dispatch(&mut self, node: u64, kind: &str) -> Result<(), RunnerError> {
         if kind.len() > 256 {
             return Err(error("event type exceeds budget"));
@@ -379,5 +380,49 @@ impl Drop for RunnerController {
         // own the parent's reply sender while unwinding. EOF releases this
         // reader as soon as that sender drops; joining here would deadlock.
         self.reader.take();
+    }
+}
+
+/// A complete HTML task transaction. The page can produce effects without
+/// publishing a frame, e.g. when a wheel event moves just the viewport.
+pub struct PageUpdate {
+    /// New immutable frame, present when layout or paint has changed.
+    pub frame: Option<LayoutFrame>,
+    /// Browser actions and next wakeup.
+    pub effects: crate::PageEffects,
+}
+
+impl RunnerController {
+    fn page_request(&mut self, request: Request) -> Result<PageUpdate, RunnerError> {
+        let Response::Page(reply) = self.request(request)? else {
+            self.stop();
+            return Err(error("expected page update"));
+        };
+        let frame = reply.frame.map(|f| self.accept_frame(f)).transpose()?;
+        Ok(PageUpdate {
+            frame,
+            effects: reply.effects,
+        })
+    }
+
+    /// Commit a decoded response in an isolated HTML §8 page realm.
+    pub fn open_page(&mut self, navigation: crate::Navigation) -> Result<PageUpdate, RunnerError> {
+        if navigation.html.len() > lavacat_page::resources::MAX_DOCUMENT_BODY_BYTES * 3
+            || navigation.base_url.len() > 65536
+        {
+            return Err(error("navigation exceeds budget"));
+        }
+        let update = self.page_request(Request::Open(navigation))?;
+        self.checkpoint = None;
+        self.viewport = None;
+        Ok(update)
+    }
+
+    /// Handle ordered UI/host tasks. An empty batch services HTML timers.
+    pub fn turn(&mut self, inputs: Vec<crate::Input>) -> Result<PageUpdate, RunnerError> {
+        if inputs.len() > 256 {
+            return Err(error("task batch exceeds budget"));
+        }
+        self.page_request(Request::Turn(inputs))
     }
 }
