@@ -2336,7 +2336,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-jsrunner"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "ipc-channel",
  "lavacat-css",
@@ -2350,7 +2350,10 @@ dependencies = [
  "lavacat-paint",
  "lavacat-text",
  "rkyv",
+ "semver",
  "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

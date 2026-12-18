@@ -34,7 +34,11 @@ pub fn serve(engine: &str, factory: RealmFactory) -> Result<(), RunnerError> {
         .send(Response::Hello {
             abi: ABI_VERSION,
             engine: engine.into(),
-            capabilities: vec!["dom-ir-v2".into(), "layout-ir-v2".into(), "page-v1".into()],
+            version: env!("CARGO_PKG_VERSION").into(),
+            capabilities: crate::protocol::REQUIRED
+                .iter()
+                .map(|s| (*s).into())
+                .collect(),
         })
         .map_err(error)?;
     let mut state = State {

@@ -48,6 +48,7 @@ pub(crate) enum Response {
     Hello {
         abi: u32,
         engine: String,
+        version: String,
         capabilities: Vec<String>,
     },
     Ack,
@@ -262,3 +263,12 @@ pub struct Usage {
     /// Number of frames published since process creation.
     pub frames: u64,
 }
+
+#[cfg(any(feature = "controller", feature = "service"))]
+pub(crate) const REQUIRED: &[&str] = &[
+    "dom-ir-v2",
+    "layout-ir-v2",
+    "page-v1",
+    "recovery-v1",
+    "background-v1",
+];

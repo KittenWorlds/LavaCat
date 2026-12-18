@@ -30,6 +30,7 @@ pub struct RunnerController {
     replies: mpsc::Receiver<Response>,
     reader: Option<std::thread::JoinHandle<()>>,
     engine: String,
+    version: String,
     checkpoint: Option<ipc::IpcSharedMemory>,
     viewport: Option<[f32; 2]>,
     suspended: bool,
@@ -44,7 +45,9 @@ impl RunnerController {
         }
         let (commands, commands_rx) = ipc::channel::<Envelope>().map_err(error)?;
         let (replies_tx, replies_rx) = ipc::channel::<Response>().map_err(error)?;
+        let installed = crate::distribution::verify_installed(executable.as_ref())?;
         let mut child = Command::new(executable.as_ref())
+            .arg("--lavacat-jsrunner")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -107,6 +110,7 @@ impl RunnerController {
             replies,
             reader: Some(reader),
             engine: String::new(),
+            version: String::new(),
             checkpoint: None,
             viewport: None,
             suspended: false,
@@ -126,14 +130,16 @@ impl RunnerController {
             Response::Hello {
                 abi,
                 engine,
+                version,
                 capabilities,
             } if abi == ABI_VERSION
-                && !engine.is_empty()
-                && capabilities.iter().any(|s| s == "dom-ir-v2")
-                && capabilities.iter().any(|s| s == "layout-ir-v2")
-                && capabilities.iter().any(|s| s == "page-v1") =>
+                && crate::distribution::compatible(&engine, &version, &capabilities)
+                && installed.as_ref().is_none_or(|package| {
+                    package.engine() == engine && package.version() == version
+                }) =>
             {
-                controller.engine = engine
+                controller.engine = engine;
+                controller.version = version;
             }
             _ => return Err(error("unsupported runner ABI/hello")),
         }
@@ -142,6 +148,10 @@ impl RunnerController {
     /// Distribution engine identifier, validated by the initial handshake.
     pub fn engine(&self) -> &str {
         &self.engine
+    }
+    /// SemVer of the distribution that completed the ABI handshake.
+    pub fn version(&self) -> &str {
+        &self.version
     }
     /// Operating-system process ID for health diagnostics.
     pub fn process_id(&self) -> Option<u32> {

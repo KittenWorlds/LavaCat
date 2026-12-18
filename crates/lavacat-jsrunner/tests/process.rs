@@ -624,3 +624,51 @@ fn pool_rebuilds_after_memory_pressure_and_rejects_overflow_without_losing_a_tab
     assert!(unavailable.park(12, &mut extra).is_err());
     assert!(extra.turn(vec![]).is_ok());
 }
+
+#[test]
+fn installed_packages_check_digest_identity_version_and_capabilities() {
+    use lavacat_jsrunner::{Mode, discover};
+    use std::{fs, process::Command};
+    let root = std::env::temp_dir().join(format!(
+        "lavacat-package-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let dir = root.join("runners");
+    fs::create_dir_all(&dir).unwrap();
+    let name = format!("lavacat-jsrunner-test{}", std::env::consts::EXE_SUFFIX);
+    let bin = dir.join(&name);
+    let sidecar = dir.join(format!("{name}.runner.json"));
+    fs::copy(executable(), &bin).unwrap();
+    let output = Command::new(&bin).arg("--manifest").output().unwrap();
+    assert!(output.status.success());
+    fs::write(&sidecar, &output.stdout).unwrap();
+    let mut json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut catalog = discover(&root, Mode::Interactive).unwrap();
+    let package = catalog.pop().unwrap();
+    assert_eq!(package.engine(), "quickjs-ng");
+    assert_eq!(package.mode(), Mode::Interactive);
+    assert_eq!(package.version(), env!("CARGO_PKG_VERSION"));
+    package
+        .start(Duration::from_secs(10))
+        .unwrap()
+        .heartbeat()
+        .unwrap();
+    json["version"] = "2.0.0".into();
+    fs::write(&sidecar, json.to_string()).unwrap();
+    assert!(package.start(Duration::from_secs(10)).is_err());
+    json["capabilities"] = serde_json::json!(["page-v1"]);
+    fs::write(&sidecar, json.to_string()).unwrap();
+    assert!(discover(&root, Mode::Interactive).is_err());
+    assert!(RunnerController::spawn(&bin, Duration::from_secs(10)).is_err());
+    fs::write(&sidecar, &output.stdout).unwrap();
+    fs::write(&bin, b"partial update").unwrap();
+    assert!(discover(&root, Mode::Interactive).is_err());
+    assert!(package.start(Duration::from_secs(10)).is_err());
+    fs::remove_file(&sidecar).unwrap();
+    assert!(RunnerController::spawn(&bin, Duration::from_secs(10)).is_err());
+    fs::remove_dir_all(&root).unwrap();
+}

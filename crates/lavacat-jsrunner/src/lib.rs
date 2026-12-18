@@ -6,6 +6,14 @@
 #[cfg(feature = "controller")]
 mod controller;
 mod display;
+#[cfg(any(feature = "controller", feature = "service"))]
+mod distribution;
+#[cfg(any(feature = "controller", feature = "service"))]
+pub use distribution::Mode;
+#[cfg(feature = "service")]
+pub use distribution::manifest;
+#[cfg(feature = "controller")]
+pub use distribution::{Distribution, discover};
 mod protocol;
 pub use protocol::{
     Cursor, Input, KeyAction, KeyInput, Modifiers, Navigation, PageEffects, Pointer, PointerPhase,
@@ -23,7 +31,7 @@ pub use controller::{BackgroundPool, PageUpdate, RunnerController};
 pub use snapshot::{LayoutFrame, LayoutNodeView};
 
 /// Protocol ABI. A distribution must agree before a context can be created.
-pub const ABI_VERSION: u32 = 6;
+pub const ABI_VERSION: u32 = 7;
 /// The browser consolidates at most four inactive tabs in one process.
 pub const MAX_BACKGROUND_PAGES: usize = 4;
 /// Maximum simultaneously retained layout frames per process.
