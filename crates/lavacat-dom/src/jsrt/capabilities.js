@@ -213,7 +213,51 @@
         }
         return el;
     };
-    return function receive(id, payload, failure, node) {
+    // Capture intrinsics before installing page code. Checkpointing must not
+    // run accessors, proxy traps on nested values, or user toJSON methods.
+    const realm = globalThis, names = Object.getOwnPropertyNames;
+    const describe = Object.getOwnPropertyDescriptor, define = Object.defineProperty;
+    const create = Object.create, own = Object.hasOwn, finite = Number.isFinite;
+    const clearPending = pending.clear.bind(pending);
+    const baseline = create(null);
+    for (const key of names(realm)) baseline[key] = true;
+    function scalar(value) {
+        return value === null || typeof value === "boolean" || finite(value) ||
+            (typeof value === "string" && value.length <= 16384);
+    }
+    function saveGlobals() {
+        const result = create(null), keys = names(realm);
+        let budget = 65536;
+        for (let i = 0; i < keys.length && i < 4096 && budget > 0; ++i) {
+            const name = keys[i];
+            if (baseline[name] || name.length > 256) continue;
+            const d = describe(realm, name);
+            if (!d || !own(d, "value") || !d.writable || !scalar(d.value)) continue;
+            const cost = encode(name).length + encode(d.value).length + 2;
+            if (cost > budget) continue;
+            budget -= cost;
+            result[name] = d.value;
+        }
+        return encode(result);
+    }
+    function restoreGlobals(payload) {
+        // Replaying registration code must never repeat a device operation.
+        clearPending();
+        const values = parse(payload), keys = names(values);
+        for (let i = 0; i < keys.length; ++i) {
+            const name = keys[i];
+            if (baseline[name] || !scalar(values[name])) continue;
+            const d = describe(realm, name);
+            if (d && (!own(d, "value") || !d.writable)) continue;
+            const descriptor = create(null);
+            descriptor.value = values[name];
+            if (!d) descriptor.writable = descriptor.enumerable = descriptor.configurable = true;
+            define(realm, name, descriptor);
+        }
+    }
+    return function receive(id, payload, failure, node, action) {
+        if (action === "save") return saveGlobals();
+        if (action === "restore") return restoreGlobals(payload);
         if (!id) return void Object.assign(state(node), parse(payload));
         const settle = pending.get(id);
         pending.delete(id);

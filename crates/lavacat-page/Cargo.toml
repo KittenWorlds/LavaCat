@@ -1,6 +1,6 @@
 [package]
 name = "lavacat-page"
-version = "0.1.3"
+version = "0.1.4"
 description = "Runner-local resource loading, layout, script and display list production"
 edition.workspace = true
 license.workspace = true

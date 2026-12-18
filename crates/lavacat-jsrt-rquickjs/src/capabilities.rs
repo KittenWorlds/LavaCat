@@ -61,3 +61,26 @@ pub(super) fn receive(
         })
     })
 }
+
+pub(super) fn recovery(
+    context: &Context,
+    receiver: &Option<Receiver>,
+    action: &str,
+    data: &str,
+) -> Result<String, ScriptError> {
+    let Some(callback) = receiver else {
+        return Ok("{}".into());
+    };
+    context.with(|ctx| {
+        let result: rquickjs::Result<Option<String>> = callback
+            .clone()
+            .restore(&ctx)
+            .and_then(|f| f.call((0, data, "", 0, action)));
+        result.map(|s| s.unwrap_or_default()).map_err(|err| {
+            if err.is_exception() {
+                ctx.catch();
+            }
+            ScriptError::new(ScriptErrorKind::Runtime, "execution checkpoint failed")
+        })
+    })
+}

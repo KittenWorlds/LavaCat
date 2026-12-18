@@ -155,6 +155,19 @@ pub struct ListenerOutcome {
     pub prevented: bool,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ExecutionState {
+    globals: String,
+    timers: Vec<(u32, u64, Option<u64>)>,
+}
+
+fn recovery_error(_: impl std::fmt::Display) -> JsrtError {
+    JsrtError::Script(ScriptError::new(
+        ScriptErrorKind::Runtime,
+        "invalid or oversized execution checkpoint",
+    ))
+}
+
 /// 泵运行状态（crate 内部件）：任务队列 / 定时器 / JS 监听器表 / 钩子 / 嵌套层级。
 pub(crate) struct RuntimeState {
     requests: host::Requests,
@@ -304,6 +317,40 @@ impl JsrtRuntime {
         self.host
             .update_media(node, json)
             .map_err(JsrtError::Script)
+    }
+
+    /// Capture same-engine recovery data between HTML §8 tasks. Closures,
+    /// native objects, activation and outstanding host operations are excluded.
+    pub fn save_state(&mut self) -> Result<String, JsrtError> {
+        let globals = self.host.save_globals().map_err(JsrtError::Script)?;
+        let timers = self.state.borrow().timers.remaining();
+        let data =
+            serde_json::to_string(&ExecutionState { globals, timers }).map_err(recovery_error)?;
+        if data.len() > 512 * 1024 {
+            return Err(recovery_error(data.len()));
+        }
+        Ok(data)
+    }
+
+    /// Complete realm reconstruction after reinstalling the document's scripts.
+    /// Supply no execution data on a distribution switch (HTML §8.1).
+    pub fn finish_replay(&mut self, data: Option<&str>) -> Result<(), JsrtError> {
+        let saved = match data {
+            Some(data) if data.len() > 512 * 1024 => return Err(recovery_error(data.len())),
+            Some(data) => {
+                Some(serde_json::from_str::<ExecutionState>(data).map_err(recovery_error)?)
+            }
+            None => None,
+        };
+        self.host
+            .restore_globals(saved.as_ref().map_or("{}", |state| state.globals.as_str()))
+            .map_err(JsrtError::Script)?;
+        let mut state = self.state.borrow_mut();
+        state.requests.discard_replay();
+        if let Some(saved) = saved {
+            state.timers.restore(saved.timers);
+        }
+        Ok(())
     }
 
     /// Host-confirmed activation-triggering input (HTML §6.4). The JS

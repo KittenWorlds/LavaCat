@@ -137,6 +137,14 @@ impl ScriptHost for EngineHost {
         capabilities::receive(&self.ctx, &self.receiver, 0, json, "", node.index())
     }
 
+    fn save_globals(&mut self) -> Result<String, ScriptError> {
+        capabilities::recovery(&self.ctx, &self.receiver, "save", "")
+    }
+
+    fn restore_globals(&mut self, data: &str) -> Result<(), ScriptError> {
+        capabilities::recovery(&self.ctx, &self.receiver, "restore", data).map(drop)
+    }
+
     fn run_microtasks(&mut self, _gate: &JsrtGate) -> Result<(), ScriptError> {
         loop {
             match self.rt.execute_pending_job() {

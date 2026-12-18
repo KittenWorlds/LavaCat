@@ -103,6 +103,27 @@ impl TimerRegistry {
     }
 
     /// 取消定时器（clearTimeout / clearInterval 共用）。返回是否确有取消。
+    pub(super) fn remaining(&self) -> Vec<(u32, u64, Option<u64>)> {
+        let now = self.now();
+        self.entries
+            .iter()
+            .map(|(&id, t)| (id, t.due_ms.saturating_sub(now), t.interval))
+            .collect()
+    }
+
+    pub(super) fn restore(&mut self, saved: Vec<(u32, u64, Option<u64>)>) {
+        // Only adjust timers whose callback has been reinstalled by the
+        // original script in the same slot and with the same repeat period.
+        let now = self.now();
+        let mut original = std::mem::take(&mut self.entries);
+        for (id, remaining, period) in saved {
+            if let Some(mut t) = original.remove(&id).filter(|t| t.interval == period) {
+                t.due_ms = now.saturating_add(remaining);
+                self.entries.insert(id, t);
+            }
+        }
+    }
+
     pub(crate) fn cancel(&mut self, id: u32) -> bool {
         self.entries.remove(&id).is_some()
     }

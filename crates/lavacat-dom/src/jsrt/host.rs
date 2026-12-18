@@ -82,6 +82,16 @@ pub trait ScriptHost {
         Ok(())
     }
 
+    /// Serialize bounded, inert global values for same-engine recovery (HTML §8).
+    fn save_globals(&mut self) -> Result<String, ScriptError> {
+        Ok("{}".into())
+    }
+
+    /// Restore data into a rebuilt realm and clear any replayed host requests.
+    fn restore_globals(&mut self, _payload: &str) -> Result<(), ScriptError> {
+        Ok(())
+    }
+
     /// 清空引擎微任务源到尽。
     ///
     /// # Errors
@@ -200,6 +210,13 @@ impl Requests {
             user_activation: self.active,
         });
         Ok(self.next)
+    }
+
+    pub(super) fn discard_replay(&mut self) {
+        self.bytes = 0;
+        self.outgoing.clear();
+        self.incoming.clear();
+        self.pending.clear();
     }
 
     pub(super) fn drain(&mut self) -> Vec<HostRequest> {

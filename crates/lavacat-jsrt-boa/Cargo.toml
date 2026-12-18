@@ -1,6 +1,6 @@
 [package]
 name = "lavacat-jsrt-boa"
-version = "0.1.1"
+version = "0.1.2"
 description = "Boa distribution adapter for the LavaCat page runtime"
 edition.workspace = true
 license.workspace = true

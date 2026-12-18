@@ -148,6 +148,23 @@ impl Host {
         Ok(())
     }
 
+    fn recovery(&mut self, action: &str, data: &str) -> Result<String, ScriptError> {
+        let Some(receiver) = &self.receiver else {
+            return Ok("{}".into());
+        };
+        let result = receiver
+            .call(
+                &JsValue::undefined(),
+                &[0.into(), text(data), text(""), 0.into(), text(action)],
+                &mut self.context.borrow_mut(),
+            )
+            .map_err(failure)?;
+        Ok(result
+            .as_string()
+            .map(JsString::to_std_string_lossy)
+            .unwrap_or_default())
+    }
+
     fn receive(
         &mut self,
         id: u32,
@@ -204,6 +221,12 @@ impl ScriptHost for Host {
     }
     fn update_media(&mut self, node: NodeId, json: &str) -> Result<(), ScriptError> {
         self.receive(0, json, "", node.index())
+    }
+    fn save_globals(&mut self) -> Result<String, ScriptError> {
+        self.recovery("save", "")
+    }
+    fn restore_globals(&mut self, data: &str) -> Result<(), ScriptError> {
+        self.recovery("restore", data).map(drop)
     }
     fn run_microtasks(&mut self, _: &JsrtGate) -> Result<(), ScriptError> {
         self.context.borrow_mut().run_jobs();
@@ -492,6 +515,27 @@ mod tests {
             )
             .unwrap();
         runtime
+    }
+
+    #[test]
+    fn recovery_restores_only_data_globals_and_matching_timers() {
+        let mut initial = session();
+        initial
+            .eval("window.count=23; setInterval(()=>count++,60000);", "init")
+            .unwrap();
+        let data = initial.save_state().unwrap();
+        let mut replacement = session();
+        replacement
+            .eval("window.count=0; setInterval(()=>count++,60000);", "init")
+            .unwrap();
+        replacement.finish_replay(Some(&data)).unwrap();
+        replacement
+            .eval("if(count!==23)throw Error('lost count')", "restore")
+            .unwrap();
+        assert!(matches!(
+            replacement.pump().unwrap(),
+            lavacat_dom::PumpStatus::Waiting(_)
+        ));
     }
 
     #[test]

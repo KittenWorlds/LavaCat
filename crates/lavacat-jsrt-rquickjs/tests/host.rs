@@ -164,3 +164,57 @@ fn user_input_fields_are_data_and_default_can_be_canceled() {
         assert!(event.default_prevented());
     }
 }
+
+#[test]
+fn recovery_skips_accessors_and_objects_and_does_not_repeat_host_work() {
+    let script = r#"
+        window.count = 1;
+        window.user = {toJSON() {throw Error('must not run');}};
+        Object.defineProperty(window,'secret',{get(){ throw Error('must not run'); }});
+        window.timer = setTimeout(()=>count++, 60000);
+        PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+    "#;
+    let mut initial = realm();
+    initial.eval(script, "init").unwrap();
+    initial
+        .eval(
+            r#"count=17; clearTimeout(timer); window.extra='safe " ; extra="';"#,
+            "change",
+        )
+        .unwrap();
+    let saved = initial.runtime_mut().save_state().unwrap();
+    assert!(!saved.contains("user"));
+    assert!(!saved.contains("secret"));
+    let mut next = realm();
+    next.eval(script, "init").unwrap();
+    next.runtime_mut().finish_replay(Some(&saved)).unwrap();
+    next.eval(
+        "if(count!==17 || !extra.startsWith('safe')) throw Error('missing data')",
+        "after",
+    )
+    .unwrap();
+    assert!(matches!(
+        next.pump().unwrap(),
+        lavacat_dom::PumpStatus::Idle
+    ));
+    assert!(next.runtime_mut().take_requests().is_empty());
+    assert!(next.runtime_mut().finish_replay(Some("bad")).is_err());
+    assert!(
+        next.runtime_mut()
+            .finish_replay(Some(&"x".repeat(524289)))
+            .is_err()
+    );
+    let mut switched = realm();
+    switched.eval(script, "init").unwrap();
+    switched.runtime_mut().finish_replay(None).unwrap();
+    switched
+        .eval(
+            "if(count!==1 || typeof extra!=='undefined')throw Error('old realm')",
+            "switch",
+        )
+        .unwrap();
+    assert!(matches!(
+        switched.pump().unwrap(),
+        lavacat_dom::PumpStatus::Waiting(_)
+    ));
+}

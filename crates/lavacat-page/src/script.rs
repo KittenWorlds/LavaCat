@@ -84,8 +84,17 @@ impl ScriptSession {
         Self { jsrt }
     }
 
-    /// Set from the browser's final URL before evaluating the first script
-    /// (Secure Contexts §3.1). Never infer it from a page-provided URL.
+    /// Capture the HTML §8 task state for same-distribution recovery.
+    pub fn save_state(&mut self) -> Result<String, JsrtError> {
+        self.jsrt.save_state()
+    }
+
+    /// Finish rebuilding HTML §8 callbacks without replaying device requests.
+    pub fn finish_replay(&mut self, data: Option<&str>) -> Result<(), JsrtError> {
+        self.jsrt.finish_replay(data)
+    }
+
+    /// Set the committed document's secure-context flag before the first script.
     pub fn set_secure_context(&mut self, secure: bool) {
         self.jsrt.set_secure_context(secure);
     }
