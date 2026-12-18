@@ -41,6 +41,8 @@ pub use lavacat_page::pipeline;
 pub mod render;
 #[cfg(feature = "resources")]
 pub use lavacat_page::resources;
+#[cfg(feature = "runner")]
+pub mod runner;
 #[cfg(feature = "script")]
 pub use lavacat_page::script;
 #[cfg(feature = "scrollbar")]

@@ -132,3 +132,110 @@ fn video_and_toolbar_use_independent_image_pools_in_the_same_render_pass() {
         assert_eq!(pixel(80, 140), color);
     }
 }
+
+#[test]
+#[ignore = "CI provides both sibling runners"]
+fn shell_worker_owns_policy_tab_migration_probes_and_automatic_hang_recovery() {
+    use lavacat_chrome::runner::{Action, Change, Worker};
+    use lavacat_jsrunner::{KeyAction, KeyInput, Mode};
+    let path = std::path::PathBuf::from(std::env::var_os("LAVACAT_TEST_RUNNER").unwrap());
+    let (tx, rx) = mpsc::channel();
+    let worker = Worker::spawn(
+        path.parent().unwrap().into(),
+        Arc::new(renderer()),
+        move |notice| tx.send(notice).is_ok(),
+    )
+    .unwrap();
+    let run = |generation, action| {
+        worker.submit(generation, action).unwrap();
+        let notice = rx.recv_timeout(Duration::from_secs(40)).unwrap();
+        assert_eq!(notice.generation, generation);
+        if let Err(e) = &notice.result {
+            panic!("controller transaction failed: {e}");
+        }
+        notice
+    };
+    let nav = |html: &str| Navigation {
+        html: html.into(),
+        base_url: "https://example.test/page".into(),
+        secure: true,
+        viewport: [400., 240.],
+    };
+    let doc = r#"<p id=p>first</p><script>
+        document.addEventListener('keydown',e=>{
+           if(e.key==='hang') {while(true){}}
+           document.getElementById('p').textContent=e.key;
+        });
+    </script>"#;
+    let key = |key: &str| {
+        Action::Turn(vec![Input::Key(KeyInput {
+            key: key.into(),
+            down: true,
+            serial: 1,
+            repeat: false,
+            code: String::new(),
+            modifiers: Default::default(),
+            action: KeyAction::None,
+        })])
+    };
+    let opened = run(1, Action::Open(nav(doc)));
+    assert_eq!(opened.change, Change::Document);
+    assert_eq!(opened.metrics.engine, "quickjs-ng");
+    assert_eq!(opened.metrics.timer_delay(1), Duration::from_millis(4));
+    let usage = run(1, Action::Probe);
+    assert_eq!(usage.metrics.probes, 1);
+    assert_eq!(usage.metrics.usage.documents, 1);
+    assert!(usage.metrics.checkpoint_bytes > 0);
+    let second = run(
+        2,
+        Action::Activate {
+            from: 1,
+            to: 2,
+            create: Some(nav("<p>second</p>")),
+            close: false,
+        },
+    );
+    assert_eq!(second.metrics.background_tabs, 1);
+    assert!(second.metrics.background_pid.is_some());
+    let released = run(2, Action::ReleaseBackground);
+    assert!(released.metrics.background_pid.is_none());
+    let back = run(
+        3,
+        Action::Activate {
+            from: 2,
+            to: 1,
+            create: None,
+            close: true,
+        },
+    );
+    assert_eq!(back.metrics.background_tabs, 0);
+    let has_text = |result: lavacat_chrome::runner::Notice, expected: &str| {
+        assert!(
+            result
+                .result
+                .unwrap()
+                .unwrap()
+                .frame
+                .unwrap()
+                .nodes()
+                .any(|n| n.text().contains(expected))
+        );
+    };
+    has_text(back, "first");
+    let switched = run(3, Action::Profile(Mode::Economy));
+    assert_eq!(switched.metrics.engine, "boa");
+    assert_eq!(switched.metrics.timer_delay(1), Duration::from_millis(33));
+    assert_eq!(switched.change, Change::Realm);
+    has_text(run(3, key("boa")), "boa");
+    let cycled = run(3, Action::Cycle);
+    assert_eq!(cycled.metrics.engine, "quickjs-ng");
+    let upgraded = run(3, Action::Upgrade);
+    assert_eq!(upgraded.metrics.switches, 3);
+    has_text(run(3, key("healthy")), "healthy");
+    let recovered = run(3, key("hang"));
+    assert_eq!(recovered.change, Change::Realm);
+    assert_eq!(recovered.metrics.recoveries, 1);
+    assert_ne!(recovered.metrics.pid, upgraded.metrics.pid);
+    has_text(recovered, "healthy");
+    has_text(run(3, key("after")), "after");
+}

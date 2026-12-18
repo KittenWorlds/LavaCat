@@ -1,7 +1,7 @@
 [package]
 name = "lavacat-chrome"
 description = "LavaCat 浏览器外壳：窗口、输入、导航与自绘 UI"
-version = "0.1.44"
+version = "0.1.45"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -11,7 +11,7 @@ rust-version.workspace = true
 # 默认开启全部已实现能力。`window` 是二进制外壳本体（winit+wgpu），
 # 关闭后本 crate 只剩可无头测试的纯逻辑模块（history/ui/scrollbar/pipeline）。
 default = [
-    "pipeline", "resources", "render", "history", "ui", "scrollbar", "selection", "script", "webauthn", "media", "runner", "window",
+    "pipeline", "resources", "render", "history", "ui", "scrollbar", "selection", "script", "webauthn", "media", "runner", "window", "dev-runner",
 ]
 # 导航管线：HTML → 级联 → 布局 → 片段树 → paint 显示列表（纯逻辑，可测试）。
 pipeline = ["dep:lavacat-page","lavacat-page/pipeline"]
@@ -20,6 +20,8 @@ resources = ["dep:lavacat-page","lavacat-page/resources"]
 # 渲染隔离线程：panic 兜底，线程存活可继续服务。
 render = []
 runner = ["render","dep:lavacat-jsrunner"]
+# Development-only fallback for cargo run before installing the sibling binaries.
+dev-runner = ["runner", "lavacat-jsrunner/quickjs"]
 # 会话历史栈（纯逻辑，可测试）。
 history = []
 # 自绘工具带状态机（纯逻辑，可测试）。
@@ -42,7 +44,7 @@ window = ["media", "webauthn", "pipeline", "resources", "render", "history", "ui
     "dep:winit", "dep:wgpu", "dep:pollster"]
 
 [dependencies]
-lavacat-jsrunner = { path = "../lavacat-jsrunner", version = "0.1.9", default-features=false, features = ["controller"], optional = true }
+lavacat-jsrunner = { path = "../lavacat-jsrunner", version = "0.1.10", default-features=false, features = ["controller"], optional = true }
 lavacat-media = { path = "../lavacat-media", version = "0.1.3", optional = true }
 serde_json = { version = "1", optional = true }
 lavacat-webauthn = { path = "../lavacat-webauthn", version = "0.1.2", optional = true }

@@ -153,6 +153,16 @@ impl RunnerController {
     pub fn version(&self) -> &str {
         &self.version
     }
+    /// Change the next transaction deadline after a bounded network load.
+    /// Includes transport backpressure, script execution and the reply.
+    pub fn set_timeout(&mut self, timeout: Duration) -> Result<(), RunnerError> {
+        if timeout.is_zero() || timeout > Duration::from_secs(60) {
+            return Err(error("timeout must be in (0, 60s]"));
+        }
+        self.timeout = timeout;
+        Ok(())
+    }
+
     /// Operating-system process ID for health diagnostics.
     pub fn process_id(&self) -> Option<u32> {
         self.child.as_ref().map(Child::id)

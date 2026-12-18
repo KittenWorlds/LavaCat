@@ -99,6 +99,7 @@ jobs:
         shell: bash
         run: |
           cargo build --locked -p lavacat-jsrunner --no-default-features --features quickjs --bin lavacat-jsrunner-quickjs
+          cargo build --locked -p lavacat-jsrunner --no-default-features --features boa --bin lavacat-jsrunner-boa
           export LAVACAT_TEST_RUNNER="$PWD/target/debug/lavacat-jsrunner-quickjs"
           if [ "$RUNNER_OS" = Windows ]; then
             export LAVACAT_TEST_RUNNER="$(cygpath -w "$LAVACAT_TEST_RUNNER.exe")"

@@ -2269,7 +2269,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-chrome"
-version = "0.1.44"
+version = "0.1.45"
 dependencies = [
  "arboard",
  "image",
@@ -2337,7 +2337,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-jsrunner"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "ipc-channel",
  "lavacat-css",
