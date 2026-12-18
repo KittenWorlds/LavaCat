@@ -22,3 +22,30 @@ Use the workspace's existing page, DOM, layout and network facades. Their
 types are engine-independent and they already implement the document model,
 selection, script scheduling and media slot semantics. Replicating those
 algorithms in a controller would create a second authoritative copy.
+
+## Replacement and recovery (OQ-4, OQ-5, OQ-7)
+
+The in-memory resource pack holds the decoded navigation and successful
+subresource bodies, including the exact scripts used by the page. It has a
+64 MiB and 4096-entry ceiling. Only the service reads it. Reconstructing a
+realm uses a closed resource table with no network fallback. Registration
+code and lifecycle listeners run on the original document, then the saved
+arena replaces that document and the binding discards pending requests.
+This preserves deterministic registrations for stable node IDs. Unrecoverable
+closures, listener changes after startup and nondeterministic initialization
+remain limitations. The browser brokers own device sessions.
+
+Each mutable checkpoint is capped at 16 MiB and contains the DOM, selection
+endpoints, nested scroll offsets, viewport, media state and bounded same-engine
+[execution data](2026-12-13-boa.md). Save after open, keys, pointer releases,
+host replies and resize. Coalesce timer and continuous input snapshots to
+250 ms, with a heartbeat flush. A budget failure leaves the live page usable,
+invalidates stale data and requires a reload on failure. A blocked send or
+script hits the same deadline and the controller terminates and reaps it.
+
+For an engine switch the source remains suspended through candidate layout,
+checkpoint validation and a renderer readiness callback. A rejection resumes
+the source. A positive acknowledgement releases the old process immediately,
+while mapped frames stay valid until the final reader drops them. There is
+no fixed two-second sleep. A crash restarts the same distribution, retaining
+the previous committed checkpoint until a fresh frame and backup are ready.

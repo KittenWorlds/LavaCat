@@ -94,6 +94,22 @@ impl State {
             Request::Open(_) | Request::Turn(_) if self.suspended => {
                 Err(error("runner is suspended"))
             }
+            Request::SavePage => {
+                let page = self
+                    .browser
+                    .as_mut()
+                    .ok_or_else(|| error("no browser context"))?;
+                page.save().map(Response::Saved)
+            }
+            Request::RestorePage {
+                backup,
+                same_engine,
+            } => {
+                let mut page = Browser::restore(backup, same_engine, self.factory)?;
+                let reply = page.turn(vec![], &mut self.publisher, &mut self.sequence)?;
+                self.browser = Some(page);
+                Ok(Response::Page(Box::new(reply)))
+            }
             Request::Open(nav) => {
                 let mut browser = Browser::open(nav, self.factory)?;
                 let next = browser.turn(vec![], &mut self.publisher, &mut self.sequence)?;

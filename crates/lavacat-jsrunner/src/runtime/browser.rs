@@ -1,5 +1,6 @@
 //! HTML §§8, 13 in the page process. One thread owns the document, engine,
 //! timers, font registry, layout, selection and the input default actions.
+mod recovery;
 use super::{RealmFactory, publish};
 use crate::display::Publisher;
 use crate::protocol::PageReply;
@@ -32,6 +33,8 @@ struct Press {
 
 pub(super) struct Browser {
     page: Page,
+    resources: Option<ipc_channel::ipc::IpcSharedMemory>,
+    media_state: std::collections::BTreeMap<u64, media::MediaTask>,
     base: String,
     data: FetchedPageData,
     script: Option<ScriptSession>,
@@ -64,7 +67,11 @@ impl Browser {
             ReqwestFetcher::with_timeout(Duration::from_secs(10))
                 .map_err(|_| error("network initialization failed"))?,
         );
-        Self::load(nav, factory, &fetcher)
+        let fetcher = recovery::Recorder::new(fetcher);
+        let secure = nav.secure;
+        let mut page = Self::load(nav, factory, &fetcher)?;
+        page.resources = fetcher.freeze(&mut page, secure);
+        Ok(page)
     }
 
     fn load(
@@ -112,6 +119,8 @@ impl Browser {
         fonts.register(resources::fetch_fonts(fetcher, &requests));
         let shaper = ParleyTextShaper::with_registry(fonts.registry());
         Ok(Self {
+            resources: None,
+            media_state: Default::default(),
             page: pipeline::build_page(doc, parts.stylesheets, parts.images),
             data,
             base,
@@ -163,7 +172,10 @@ impl Browser {
             }
             pipeline::replace_stylesheets(&mut self.page, parts.stylesheets);
             self.page.images = parts.images;
-            effects.media = Some(media::elements(&self.page, &self.base));
+            let media = media::elements(&self.page, &self.base);
+            self.media_state
+                .retain(|id, _| media.iter().any(|item| item.node == *id));
+            effects.media = Some(media);
             self.refresh = false;
             self.relayout = true;
         }
@@ -211,6 +223,9 @@ impl Browser {
                     }
                 }
                 Input::Media(task) => {
+                    if self.media_state.len() < 64 || self.media_state.contains_key(&task.node) {
+                        self.media_state.insert(task.node, task.clone());
+                    }
                     self.relayout |= media::update_layout(&mut self.page, &task);
                     let node = NodeId::from_index(task.node as usize);
                     if let Some(js) = &mut self.script {

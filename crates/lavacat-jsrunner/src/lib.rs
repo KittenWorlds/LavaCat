@@ -22,11 +22,15 @@ pub use controller::{PageUpdate, RunnerController};
 pub use snapshot::{LayoutFrame, LayoutNodeView};
 
 /// Protocol ABI. A distribution must agree before a context can be created.
-pub const ABI_VERSION: u32 = 4;
+pub const ABI_VERSION: u32 = 5;
 /// Maximum simultaneously retained layout frames per process.
 pub const FRAME_SLOTS: usize = 3;
 /// Limit for immutable layout frames / DOM checkpoints.
 pub const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
+
+/// Shared upper bound for an immutable HTML/subresource recovery pack.
+/// A page above this limit remains interactive but needs reload on failure.
+pub const MAX_RESOURCE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Engine-independent runner failure.
 #[derive(Debug, Clone, PartialEq, Eq)]

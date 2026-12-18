@@ -407,3 +407,145 @@ fn browser_media_state_and_completions_precede_the_next_task() {
     assert!(text(&out.frame.unwrap()).contains("160doneplay"));
     assert!(runner.turn(vec![media(None)]).unwrap().frame.is_none());
 }
+
+#[test]
+fn browser_recovers_external_scripts_offline_and_switches_only_after_render_acceptance() {
+    use std::io::{Read, Write};
+    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/page", socket.local_addr().unwrap());
+    let host = std::thread::spawn(move || {
+        let (mut stream, _) = socket.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut bytes = [0; 1024];
+        let n = stream.read(&mut bytes).unwrap();
+        assert!(String::from_utf8_lossy(&bytes[..n]).starts_with("GET /app.js "));
+        let source = r#"
+           window.count=0;
+           var label=document.getElementById('out');
+           document.addEventListener('keydown', e => {
+               if(e.key==='f') throw Error('contained');
+               count++;
+               label.textContent='count'+count;
+           });
+           PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+        "#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            source.len(),
+            source
+        )
+        .unwrap();
+    });
+    let mut runner = controller();
+    let mut source = nav("<p id=out>start</p><script src='app.js'></script>");
+    source.base_url = url;
+    let opened = runner.open_page(source).unwrap();
+    assert_eq!(opened.effects.requests.len(), 1);
+    host.join().unwrap(); // the original server is now offline
+    let press = |r: &mut RunnerController| {
+        r.turn(vec![key(1, "x", KeyAction::None)])
+            .unwrap()
+            .frame
+            .unwrap()
+    };
+    assert!(text(&press(&mut runner)).contains("count1"));
+    assert!(runner.checkpoint_bytes() > 0);
+    let pid = runner.process_id();
+    runner.terminate();
+    let recovered = runner.recover_page().unwrap();
+    assert!(recovered.effects.requests.is_empty());
+    assert_ne!(runner.process_id(), pid);
+    assert!(text(&recovered.frame.unwrap()).contains("count1"));
+    assert!(text(&press(&mut runner)).contains("count2"));
+    let pid = runner.process_id();
+    let boa = env!("CARGO_BIN_EXE_lavacat-jsrunner-boa");
+    assert!(
+        runner
+            .switch_page(boa, |name, frame| {
+                assert_eq!(name, "boa");
+                assert!(text(frame).contains("count2"));
+                false
+            })
+            .is_err()
+    );
+    assert_eq!(runner.process_id(), pid);
+    assert!(text(&press(&mut runner)).contains("count3"));
+    let switched = runner
+        .switch_page(boa, |_, frame| text(frame).contains("count3"))
+        .unwrap();
+    assert!(switched.effects.requests.is_empty());
+    assert_eq!(runner.engine(), "boa");
+    assert_ne!(runner.process_id(), pid);
+    assert!(text(&switched.frame.unwrap()).contains("count3"));
+    assert!(
+        text(&press(&mut runner)).contains("count1"),
+        "new realm starts from original script values"
+    );
+    assert!(text(&opened.frame.unwrap()).contains("start"));
+}
+
+#[test]
+fn browser_restores_scroll_selection_and_media_without_replaying_events() {
+    let mut runner = controller();
+    let opened=runner.open_page(nav(r#"
+        <style>div {height:50px;overflow:auto} p {height:150px}</style>
+        <div><p>keep this</p></div><video id=movie></video><span id=out>initial</span>
+        <script>
+        var m = document.getElementById('movie');
+        var label=document.getElementById('out');
+        m.addEventListener('loadedmetadata',()=>label.textContent+='-once');
+        document.addEventListener('keydown',e=>{if(e.key==='v')label.textContent='width'+m.videoWidth});
+        </script>"#)).unwrap();
+    let node = opened.effects.media.as_ref().unwrap()[0].node;
+    let area = opened.frame.unwrap().scroll_areas().next().unwrap().0;
+    runner
+        .turn(vec![
+            Input::ScrollContainer(area, 28.),
+            Input::Media(lavacat_page::media::MediaTask {
+                node,
+                json: r#"{"videoWidth":200}"#.into(),
+                event: Some("loadedmetadata".into()),
+                size: Some([200, 90]),
+                show_frame: true,
+            }),
+            key(1, "a", KeyAction::SelectAll),
+        ])
+        .unwrap();
+    runner.terminate();
+    let frame = runner.recover_page().unwrap().frame.unwrap();
+    assert_eq!(frame.scroll_areas().next().unwrap().2, 28.);
+    assert_eq!(text(&frame).matches("-once").count(), 1);
+    let copy = runner.turn(vec![key(2, "c", KeyAction::Copy)]).unwrap();
+    assert!(
+        copy.effects.keys[0]
+            .2
+            .as_deref()
+            .unwrap()
+            .contains("keep this")
+    );
+    let out = runner.turn(vec![key(3, "v", KeyAction::None)]).unwrap();
+    assert!(text(&out.frame.unwrap()).contains("width200"));
+}
+
+#[test]
+fn browser_hang_recovers_from_the_previous_task_boundary() {
+    let mut runner = RunnerController::spawn(executable(), Duration::from_secs(2)).unwrap();
+    runner
+        .open_page(nav(r#"
+        <div id=out>first</div><script>
+        document.addEventListener('keydown',e=>{
+          document.getElementById('out').textContent=e.key;
+          if(e.key==='bad'){for (;;) {}}
+        });
+        </script>"#))
+        .unwrap();
+    runner.turn(vec![key(1, "good", KeyAction::None)]).unwrap();
+    assert!(runner.turn(vec![key(2, "bad", KeyAction::None)]).is_err());
+    assert!(runner.process_id().is_none());
+    let frame = runner.recover_page().unwrap().frame.unwrap();
+    assert!(text(&frame).contains("good"));
+    assert!(!text(&frame).contains("bad"));
+}

@@ -1,3 +1,4 @@
+mod recovery;
 use crate::protocol::{Bootstrap, Envelope, Request, Response};
 use crate::{ABI_VERSION, LayoutFrame, RunnerError, error};
 use ipc_channel::ipc::{self, IpcSender};
@@ -30,6 +31,7 @@ pub struct RunnerController {
     checkpoint: Option<ipc::IpcSharedMemory>,
     viewport: Option<[f32; 2]>,
     suspended: bool,
+    recovery: Option<recovery::Recovery>,
 }
 impl RunnerController {
     /// Spawn one engine distribution. The executable selects the engine; it
@@ -106,6 +108,7 @@ impl RunnerController {
             checkpoint: None,
             viewport: None,
             suspended: false,
+            recovery: None,
         };
         let remaining = controller.send_with_deadline(move || {
             let bootstrap = IpcSender::<Bootstrap>::connect(name.trim().to_owned())
@@ -235,6 +238,7 @@ impl RunnerController {
         })?;
         self.checkpoint = None;
         self.viewport = None;
+        self.recovery = None;
         self.checkpoint()
     }
     /// Evaluate in the child, pump microtasks, and checkpoint the resulting DOM.
@@ -282,9 +286,12 @@ impl RunnerController {
             _ => Err(error("expected layout frame")),
         }
     }
-    /// Update the engine-neutral recovery checkpoint; JS heap/closures/timers are
-    /// excluded from ABI 1 and must be rebuilt explicitly by the caller.
+    /// Update the engine-neutral recovery checkpoint. Browser pages also keep
+    /// bounded scalar global values and remaining timer deadlines.
     pub fn checkpoint(&mut self) -> Result<(), RunnerError> {
+        if self.recovery.is_some() {
+            return self.save_page();
+        }
         match self.request(Request::Export)? {
             Response::Checkpoint(snapshot)
                 if !snapshot.is_empty() && snapshot.len() <= crate::MAX_SNAPSHOT_BYTES =>
@@ -309,11 +316,18 @@ impl RunnerController {
     }
     /// Explicit health probe. An unresponsive child is terminated on timeout.
     pub fn heartbeat(&mut self) -> Result<(), RunnerError> {
-        self.ack(Request::Heartbeat)
+        self.ack(Request::Heartbeat)?;
+        if self.recovery.as_ref().is_some_and(|r| r.pending) {
+            self.maybe_save(false)?;
+        }
+        Ok(())
     }
     /// Restore the most recent committed DOM checkpoint in a fresh process.
-    /// This does not restore JS execution state or replay earlier scripts.
+    /// For a browser page, prefer [`Self::recover_page`] to receive the new frame.
     pub fn recover(&mut self) -> Result<(), RunnerError> {
+        if self.recovery.is_some() {
+            return self.recover_page().map(drop);
+        }
         let snapshot = self
             .checkpoint
             .clone()
@@ -335,6 +349,9 @@ impl RunnerController {
     /// Old-process teardown happens after candidate readiness, not a fixed delay.
     /// The execution-state limitations of `recover` apply here too.
     pub fn switch_distribution(&mut self, executable: impl AsRef<Path>) -> Result<(), RunnerError> {
+        if self.recovery.is_some() {
+            return self.switch_page(executable, |_, _| true).map(drop);
+        }
         let was_suspended = self.suspended;
         if !was_suspended {
             self.suspend()?;
@@ -415,6 +432,8 @@ impl RunnerController {
         let update = self.page_request(Request::Open(navigation))?;
         self.checkpoint = None;
         self.viewport = None;
+        self.recovery = Some(recovery::Recovery::default());
+        self.maybe_save(true)?;
         Ok(update)
     }
 
@@ -423,6 +442,23 @@ impl RunnerController {
         if inputs.len() > 256 {
             return Err(error("task batch exceeds budget"));
         }
-        self.page_request(Request::Turn(inputs))
+        let urgent = inputs.iter().any(|input| {
+            matches!(
+                input,
+                crate::Input::Key(_)
+                    | crate::Input::Pointer(crate::PointerPhase::Up, _)
+                    | crate::Input::Complete(_)
+                    | crate::Input::Resize(_)
+            )
+        });
+        let changed = inputs.is_empty()
+            || inputs
+                .iter()
+                .any(|input| !matches!(input, crate::Input::Pointer(crate::PointerPhase::Move, _)));
+        let update = self.page_request(Request::Turn(inputs))?;
+        if changed || update.frame.is_some() || !update.effects.requests.is_empty() {
+            self.maybe_save(urgent)?;
+        }
+        Ok(update)
     }
 }

@@ -9,11 +9,25 @@ pub(crate) struct Bootstrap {
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Request {
     Open(Navigation),
+    SavePage,
+    RestorePage {
+        backup: PageBackup,
+        same_engine: bool,
+    },
     Turn(Vec<Input>),
-    Create { html: String, css: String },
+    Create {
+        html: String,
+        css: String,
+    },
     Eval(String),
-    Dispatch { node: u64, kind: String },
-    Layout { width: f32, height: f32 },
+    Dispatch {
+        node: u64,
+        kind: String,
+    },
+    Layout {
+        width: f32,
+        height: f32,
+    },
     Export,
     Import(IpcSharedMemory),
     Suspend,
@@ -31,6 +45,7 @@ pub(crate) enum Response {
     Ack,
     Frame(Published),
     Page(Box<PageReply>),
+    Saved(PageBackup),
     Checkpoint(IpcSharedMemory),
     Error(String),
 }
@@ -216,4 +231,10 @@ pub struct PageEffects {
 pub(crate) struct PageReply {
     pub frame: Option<Published>,
     pub effects: PageEffects,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct PageBackup {
+    pub resources: IpcSharedMemory,
+    pub state: IpcSharedMemory,
 }
