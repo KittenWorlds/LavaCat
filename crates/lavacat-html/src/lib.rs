@@ -29,7 +29,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 #[cfg(any(feature = "parse-document", feature = "parse-fragment"))]
 use std::collections::HashSet;
-#[cfg(feature = "parse-document")]
+#[cfg(any(feature = "parse-document", feature = "parse-fragment"))]
 use std::rc::Rc;
 
 #[cfg(feature = "parse-document")]
@@ -143,6 +143,12 @@ pub fn parse_document(html: &str, options: ParseOptions) -> Document {
     parser.one(html)
 }
 
+/// scripted 解析的 script 断点回调（K5 T4）：共享文档句柄 + script 元素 +
+/// 源文本 → `document.write` 语义的补充内容（空串 = 无写入）。`'h` 为回调
+/// 捕获的宿主状态生命周期（回调通常持有引擎实例与 write 捕获槽）。
+#[cfg(feature = "parse-document")]
+pub type ScriptBreakHook<'h> = dyn FnMut(&Rc<RefCell<Document>>, NodeId, &str) -> String + 'h;
+
 /// scripted 解析（K5 T4）：把结果解析进调用方提供的共享文档，并在每个
 /// 解析器插入的 `<script>` 弹出点（`</script>` 处理完成、元素出栈）同步
 /// 执行回调——WHATWG §13.2.4 的「script 已就绪」简化档，供 WPT scripted
@@ -163,12 +169,7 @@ pub fn parse_document(html: &str, options: ParseOptions) -> Document {
 /// 调用方通过 [`ParseOptions::scripting_enabled`] 表达；脚本执行错误不上抛
 /// （回调自行处理）；`document.write` 只在回调执行期间有效（无解析器时的
 /// write 由宿主捕获槽决定去向）。
-/// scripted 解析的 script 断点回调（K5 T4）：共享文档句柄 + script 元素 +
-/// 源文本 → `document.write` 语义的补充内容（空串 = 无写入）。`'h` 为回调
-/// 捕获的宿主状态生命周期（回调通常持有引擎实例与 write 捕获槽）。
 #[cfg(feature = "parse-document")]
-pub type ScriptBreakHook<'h> = dyn FnMut(&Rc<RefCell<Document>>, NodeId, &str) -> String + 'h;
-
 pub fn parse_document_scripted(
     document: &Rc<RefCell<Document>>,
     html: &str,
@@ -353,6 +354,11 @@ fn attribute_value<'a>(data: &'a ElementData, name: &str) -> Option<&'a str> {
         .map(|attr| attr.value.as_str())
 }
 
+#[cfg(feature = "resources")]
+mod media;
+#[cfg(feature = "resources")]
+pub use media::{MediaResource, MediaSourceCandidate, collect_media_resources};
+
 /// 文档中收集到的一个图片资源。
 ///
 /// 带元素节点 id：同一 src 可出现在多个 `<img>` 上（抓取按 src 去重，
@@ -360,18 +366,18 @@ fn attribute_value<'a>(data: &'a ElementData, name: &str) -> Option<&'a str> {
 #[cfg(feature = "resources")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageResource {
-    /// `<img>` 元素节点。
+    /// `<img>` 或以 poster 作为图片的 `<video>` 元素节点。
     pub node: NodeId,
     /// `src` 属性原值（可能是相对 URL，由上层解析）。
     pub src: String,
 }
 
-/// 按树序收集文档中的 `<img src=…>` 清单。
+/// 按树序收集文档中的 `<img src=…>` 和 `<video poster=…>`（HTML §4.8.8）。
 ///
 /// 只收集不抓取、不解码：URL 解析与字节获取由上层（network / chrome 层）
 /// 负责。规则：
 ///
-/// - 只认 HTML 命名空间的 `img`；`src` 缺失或为空串的跳过。
+/// - 只认 HTML 命名空间。空值和媒体元素内的后备内容不参与抓取。
 /// - `srcset` / `<picture>` / `<source>` 暂不建模，只看 `src`（偏差）。
 #[cfg(feature = "resources")]
 #[must_use]
@@ -388,9 +394,15 @@ fn collect_images_from(document: &Document, node: NodeId, resources: &mut Vec<Im
         let Some(NodeKind::Element(data)) = document.node(child) else {
             continue;
         };
-        if data.namespace == Namespace::Html && data.name == "img" {
-            if let Some(src) = attribute_value(data, "src")
-                && !src.is_empty()
+        let attr = match (&data.namespace, data.name.as_str()) {
+            (Namespace::Html, "img") => Some("src"),
+            (Namespace::Html, "video") => Some("poster"),
+            (Namespace::Html, "audio") => continue,
+            _ => None,
+        };
+        if let Some(attr) = attr {
+            if let Some(src) = attribute_value(data, attr)
+                && !src.trim().is_empty()
             {
                 resources.push(ImageResource {
                     node: child,
@@ -1055,6 +1067,34 @@ mod tests {
         );
         assert_eq!(resources[1].src, "b.png");
         assert_ne!(resources[0].node, resources[1].node);
+    }
+
+    #[test]
+    fn media_keeps_direct_source_order_and_posters_without_fetching_fallback_images() {
+        let doc = parse(
+            r#"<img src="a.png"><video poster="b.png" muted autoplay>
+            <source src=bad type="video/other"><source src="ok.webm" type='video/webm; codecs="vp9"'>
+            <div><source src=not-direct><img src=fallback></div>
+        </video><audio src="a.ogg" loop><source src=ignored><img src=ignored></audio>
+        <video src=""><source src=fallback></video>"#,
+        );
+        let media = collect_media_resources(&doc);
+        assert_eq!(media.len(), 3);
+        assert!(media[0].video && media[0].muted && media[0].autoplay);
+        assert_eq!(media[0].sources.len(), 2);
+        assert_eq!(
+            media[0].sources[1].mime.as_deref(),
+            Some("video/webm; codecs=\"vp9\"")
+        );
+        assert_eq!(media[0].sources[1].src, "ok.webm");
+        assert_eq!(media[0].poster.as_deref(), Some("b.png"));
+        assert!(media[1].looped && !media[1].video);
+        assert_eq!(media[1].src.as_deref(), Some("a.ogg"));
+        assert_eq!(media[2].src.as_deref(), Some(""));
+        let images = collect_image_resources(&doc);
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[1].node, media[0].node);
+        assert_eq!(images[1].src, "b.png");
     }
 
     #[test]

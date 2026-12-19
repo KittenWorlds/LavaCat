@@ -38,7 +38,8 @@ pub use event::{
 };
 #[cfg(feature = "jsrt")]
 pub use jsrt::{
-    BindingError, DomRegistry, GetComputedStyleHook, JsrtError, JsrtGate, JsrtListener,
+    BindingError, DOM_BINDINGS, DomRegistry, GetComputedStyleHook, HOST_BINDINGS, HostCompletion,
+    HostError, HostOperation, HostRequest, HostRequestId, JsrtError, JsrtGate, JsrtListener,
     JsrtRuntime, JsrtScope, JsrtTimerCallback, ListenerHandle, ListenerInvocation, ListenerOutcome,
     PumpStatus, QuerySelectorHook, ScriptError, ScriptErrorKind, ScriptHost,
 };

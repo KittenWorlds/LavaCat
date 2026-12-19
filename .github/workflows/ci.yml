@@ -78,9 +78,40 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
+      - name: Media clocks and bounded sources
+        run: cargo test --locked -p lavacat-media --all-features
+      - name: Exercise CPAL with an ALSA null device
+        if: runner.os == 'Linux'
+        run: |
+          echo 'pcm.!default {type null}' > "$RUNNER_TEMP/lavacat-alsa.conf"
+          ALSA_CONFIG_PATH="$RUNNER_TEMP/lavacat-alsa.conf" cargo test --locked -p lavacat-media device_consumes_pcm -- --ignored
+      - name: WebAuthn, mock HID and ES256 vectors
+        run: |
+          cargo test --locked -p lavacat-webauthn --all-features
+          cargo test --locked -p lavacat-chrome --features test-authenticator --test webauthn
+      - name: Check browser-specific AuthenticationServices SDK bindings
+        if: runner.os == 'macOS'
+        run: xcrun clang -fsyntax-only -fmodules -fobjc-arc -Werror=objc-method-access tools/webauthn/macos-probe.m
       - name: JsRunner native IPC process tests
         if: ${{ !cancelled() }}
         run: cargo test -p lavacat-jsrunner --features process-tests --test process
+      - name: Check shared frame pixels in the window renderer
+        shell: bash
+        run: |
+          cargo build --locked -p lavacat-jsrunner --no-default-features --features quickjs --bin lavacat-jsrunner-quickjs
+          cargo build --locked -p lavacat-jsrunner --no-default-features --features boa --bin lavacat-jsrunner-boa
+          export LAVACAT_TEST_RUNNER="$PWD/target/debug/lavacat-jsrunner-quickjs"
+          if [ "$RUNNER_OS" = Windows ]; then
+            export LAVACAT_TEST_RUNNER="$(cygpath -w "$LAVACAT_TEST_RUNNER.exe")"
+          fi
+          cargo test --locked -p lavacat-chrome --test shared_frame -- --include-ignored
+          cargo test --locked -p lavacat-chrome --features test-authenticator --lib app::tests_session -- --include-ignored
+          cargo check --locked -p lavacat-chrome --no-default-features --features window
+          cargo tree --locked --prefix none -p lavacat-chrome --no-default-features --features window -e normal > window-deps.txt
+          if grep -E '^(rquickjs|boa_engine) ' window-deps.txt; then
+            echo 'The release window must not link a JS engine'
+            exit 1
+          fi
 
   # ---------- 依赖安全 / 许可证门禁（cargo-deny）----------
   deny:

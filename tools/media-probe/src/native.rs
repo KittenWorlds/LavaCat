@@ -1,6 +1,6 @@
-//! Native boundary exercised only by the development probe feature.
+//! Shared, panic-contained native boundary for the probe and worker.
 
-use std::io::{Cursor, Read};
+use lavacat_media::{BytesSource, MediaError, MediaSource};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
@@ -60,8 +60,9 @@ fn callback<T>(failure: T, action: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(action)).unwrap_or(failure)
 }
 
-fn custom_io(bytes: Vec<u8>) -> AVIOContextCustom {
-    let reader = Arc::new(Mutex::new(Cursor::new(bytes)));
+fn custom_io(source: Arc<dyn MediaSource>) -> AVIOContextCustom {
+    let length = source.len();
+    let reader = Arc::new(Mutex::new(0_u64));
     let seeker = reader.clone();
     AVIOContextCustom::alloc_context(
         AVMem::new(32 * 1024),
@@ -72,9 +73,13 @@ fn custom_io(bytes: Vec<u8>) -> AVIOContextCustom {
                 let Ok(mut cursor) = reader.lock() else {
                     return -5;
                 };
-                match cursor.read(buffer) {
+                match source.read_at(*cursor, buffer) {
                     Ok(0) => ffi::AVERROR_EOF,
-                    Ok(len) => i32::try_from(len).unwrap_or(-5),
+                    Ok(len) if len <= buffer.len() && len as u64 <= length - *cursor => {
+                        *cursor += len as u64;
+                        i32::try_from(len).unwrap_or(-5)
+                    }
+                    Ok(_) => -5,
                     Err(_) => -5,
                 }
             })
@@ -87,14 +92,41 @@ fn custom_io(bytes: Vec<u8>) -> AVIOContextCustom {
                 };
                 let whence = whence & !(ffi::AVSEEK_FORCE as i32);
                 if whence == ffi::AVSEEK_SIZE as i32 {
-                    return cursor.get_ref().len() as i64;
+                    return length as i64;
                 }
-                source::seek(&mut cursor, offset, whence)
-                    .map(|position| position as i64)
+                source::position(*cursor, length, offset, whence)
+                    .map(|position| {
+                        *cursor = position;
+                        position as i64
+                    })
                     .unwrap_or(-22)
             })
         })),
     )
+}
+
+/// Open a bounded byte provider. No file path, protocol or URL is accepted.
+pub(crate) fn open_input(source: Arc<dyn MediaSource>) -> Result<AVFormatContextInput, MediaError> {
+    check_runtime().map_err(|_| MediaError::Unavailable)?;
+    if source.len() > source::MAX_BODY_BYTES as u64 {
+        return Err(MediaError::Budget);
+    }
+    let options = AVDictionary::new(c"format_whitelist", c"mov,matroska,webm,ogg", 0)
+        .set(
+            c"codec_whitelist",
+            c"h264,vp8,vp9,av1,aac,opus,vorbis,mp3,flac",
+            0,
+        )
+        .set(c"protocol_whitelist", c"", 0)
+        .set_int(c"max_streams", 8, 0)
+        .set_int(c"probesize", 1024 * 1024, 0)
+        .set_int(c"analyzeduration", 1_000_000, 0);
+    let mut options = Some(options);
+    AVFormatContextInput::builder()
+        .io_context(AVIOContextContainer::Custom(custom_io(source)))
+        .options(&mut options)
+        .open()
+        .map_err(|_| MediaError::Decode)
 }
 
 /// Metadata from the custom-IO demux smoke test, not decoded playback frames.
@@ -122,21 +154,8 @@ pub fn probe(bytes: Vec<u8>) -> Result<ProbeInfo, String> {
     assert_send::<AVIOContextCustom>();
     assert_send::<AVFormatContextInput>();
     callback(Err("Rust panic in demux probe".into()), || {
-        let options = AVDictionary::new(c"format_whitelist", c"mov,matroska,webm,ogg", 0)
-            .set(
-                c"codec_whitelist",
-                c"h264,vp8,vp9,av1,aac,opus,vorbis,mp3,flac",
-                0,
-            )
-            .set(c"protocol_whitelist", c"", 0)
-            .set_int(c"probesize", 1024 * 1024, 0)
-            .set_int(c"analyzeduration", 1_000_000, 0);
-        let mut options = Some(options);
-        let mut context = AVFormatContextInput::builder()
-            .io_context(AVIOContextContainer::Custom(custom_io(bytes)))
-            .options(&mut options)
-            .open()
-            .map_err(|e| e.to_string())?;
+        let input = BytesSource::new(bytes).map_err(|_| "oversized input")?;
+        let mut context = open_input(Arc::new(input)).map_err(|e| format!("{e:?}"))?;
         let mut info = ProbeInfo {
             container: context.iformat().name().to_string_lossy().into_owned(),
             streams: context.streams().len(),

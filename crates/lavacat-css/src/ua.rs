@@ -26,7 +26,7 @@ legend, address, h1, h2, h3, h4, h5, h6, table, caption, thead, tbody, tfoot,
 tr, td, th, details, summary, dialog, center { display: block }
 
 head, title, base, link, meta, style, script, noscript, template, datalist,
-area, source, track, param { display: none }
+area, audio, source, track, param { display: none }
 
 li { display: list-item }
 

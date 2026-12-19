@@ -57,6 +57,7 @@ pub(crate) struct TimerRegistry {
     entries: HashMap<u32, TimerEntry>,
     next_id: u32,
     clock: Box<dyn Fn() -> u64>,
+    frozen_at: Option<u64>,
 }
 
 /// [`TimerRegistry::pop_due`](TimerRegistry::pop_due) 取出的到期条目：
@@ -69,13 +70,25 @@ impl TimerRegistry {
         Self {
             entries: HashMap::new(),
             next_id: 1,
+            frozen_at: None,
             clock,
         }
     }
 
     /// 当前时刻（毫秒）。
     pub(crate) fn now(&self) -> u64 {
-        (self.clock)()
+        self.frozen_at.unwrap_or_else(|| (self.clock)())
+    }
+
+    pub(super) fn freeze(&mut self, frozen: bool) {
+        if frozen {
+            self.frozen_at.get_or_insert_with(|| (self.clock)());
+        } else if let Some(start) = self.frozen_at.take() {
+            let elapsed = (self.clock)().saturating_sub(start);
+            for timer in self.entries.values_mut() {
+                timer.due_ms = timer.due_ms.saturating_add(elapsed);
+            }
+        }
     }
 
     /// 登记定时器，返回 ID（从 1 起，同 JS 语义；0 不是合法 ID）。
@@ -103,6 +116,27 @@ impl TimerRegistry {
     }
 
     /// 取消定时器（clearTimeout / clearInterval 共用）。返回是否确有取消。
+    pub(super) fn remaining(&self) -> Vec<(u32, u64, Option<u64>)> {
+        let now = self.now();
+        self.entries
+            .iter()
+            .map(|(&id, t)| (id, t.due_ms.saturating_sub(now), t.interval))
+            .collect()
+    }
+
+    pub(super) fn restore(&mut self, saved: Vec<(u32, u64, Option<u64>)>) {
+        // Only adjust timers whose callback has been reinstalled by the
+        // original script in the same slot and with the same repeat period.
+        let now = self.now();
+        let mut original = std::mem::take(&mut self.entries);
+        for (id, remaining, period) in saved {
+            if let Some(mut t) = original.remove(&id).filter(|t| t.interval == period) {
+                t.due_ms = now.saturating_add(remaining);
+                self.entries.insert(id, t);
+            }
+        }
+    }
+
     pub(crate) fn cancel(&mut self, id: u32) -> bool {
         self.entries.remove(&id).is_some()
     }
@@ -186,6 +220,23 @@ mod tests {
         let cell = Rc::new(Cell::new(start));
         let handle = Rc::clone(&cell);
         (Box::new(move || cell.get()), handle)
+    }
+
+    #[test]
+    fn inactive_documents_do_not_accumulate_interval_ticks() {
+        let (clock, handle) = clock_at(100);
+        let mut timers = TimerRegistry::with_clock(clock);
+        timers.schedule(10, Some(10), Box::new(Noop), 0);
+        handle.set(104);
+        timers.freeze(true);
+        handle.set(10004);
+        timers.freeze(true);
+        assert_eq!(timers.remaining(), vec![(1, 6, Some(10))]);
+        timers.freeze(false);
+        timers.freeze(false);
+        assert_eq!(timers.next_due(), Some(10010));
+        assert!(timers.pop_due(10009).is_none());
+        assert!(timers.pop_due(10010).is_some());
     }
 
     #[test]

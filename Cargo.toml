@@ -6,12 +6,17 @@ members = [
     "crates/lavacat-dom",
     "crates/lavacat-jsrunner",
     "crates/lavacat-jsrt-rquickjs",
+    "crates/lavacat-jsrt-boa",
     "crates/lavacat-html",
     "crates/lavacat-css",
     "crates/lavacat-layout",
     "crates/lavacat-text",
     "crates/lavacat-paint",
     "crates/lavacat-network",
+    "crates/lavacat-media",
+    "crates/lavacat-webauthn",
+    "crates/lavacat-webauthn-native",
+    "crates/lavacat-page",
     "crates/lavacat-chrome",
 ]
 

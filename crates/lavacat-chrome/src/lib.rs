@@ -16,16 +16,13 @@
 //! - [`scrollbar`]：滚动几何与拖拽状态机（纯逻辑，可测试）；
 //! - [`selection`]：页面文本选区状态机（纯逻辑，可测试）；
 //! - [`history`]：会话历史栈（纯逻辑，可测试）；
-//! - `app`（私有）：winit 事件循环 + wgpu 呈现胶水——winit/GPU 部分无法
-//!   在无头环境自动化测试，实机运行验证（`cargo run -p lavacat-chrome --bin
-//!   lavacat`）；交互事件接线与生命周期派发在 `app::events` 子模块（纯函数
-//!   部分有单测，K1 T3）。
+//! - [`runner`]：运行进程控制器并接收不可变排版快照；
+//! - [`media`] / [`webauthn`]：浏览器持有的媒体会话、认证器和可信提示；
+//! - `app`（私有）：winit 事件循环、输入转译与 wgpu 呈现。
 //!
-//! 上游类型一律不得出现在本 crate 的 pub 导出中（AGENTS.md 硬规则）。
-//!
-//! **Feature**：按上表的模块一一对应，默认全开。`window` 是二进制外壳本体
-//! （winit + wgpu），隐含其余全部模块与 winit/wgpu/pollster 依赖；关闭它之后
-//! 本 crate 只剩可在无头环境测试的纯逻辑模块，此时 `run()` 不再存在。
+//! 单独启用 `window` 可构建不链接 JS 引擎的浏览器。页面 DOM、脚本和排版
+//! 归子进程。默认的 `script` 用于无头调用，`dev-runner` 让调试版在未安装
+//! 独立发行包时也能通过子进程打开网页。
 
 #![forbid(unsafe_code)]
 
@@ -33,20 +30,26 @@
 pub mod bench;
 #[cfg(feature = "history")]
 pub mod history;
+#[cfg(feature = "media")]
+pub mod media;
 #[cfg(feature = "pipeline")]
-pub mod pipeline;
+pub use lavacat_page::pipeline;
 #[cfg(feature = "render")]
 pub mod render;
 #[cfg(feature = "resources")]
-pub mod resources;
+pub use lavacat_page::resources;
+#[cfg(feature = "runner")]
+pub mod runner;
 #[cfg(feature = "script")]
-pub mod script;
+pub use lavacat_page::script;
 #[cfg(feature = "scrollbar")]
 pub mod scrollbar;
 #[cfg(feature = "selection")]
 pub mod selection;
 #[cfg(feature = "ui")]
 pub mod ui;
+#[cfg(feature = "webauthn")]
+pub mod webauthn;
 
 #[cfg(feature = "window")]
 mod app;

@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<title>通行密钥 · LavaCat</title>
+<style>
+body { font-family:sans-serif; margin:40px; background:#f6f8fc; color:#1b2538 }
+main { max-width:700px; padding:30px; background:white; border:1px solid #dce2ea; border-radius:12px }
+h1 { font-size:26px; margin:0 0 12px }
+p { line-height:1.6; font-size:15px }
+.action { background:#2459ad; color:white; display:inline-block; padding:12px 18px; margin:0 8px 8px 0; border-radius:7px }
+#result { background:#e8f3ef; padding:14px; color:#095741 }
+</style>
+<main>
+<h1>通行密钥</h1>
+<p>从 http://localhost:8472/webauthn.html 打开。先注册，再用同一个凭据登录。真实设备会要求触摸或验证。取消可按 Esc。</p>
+<div id="create" class="action">注册</div>
+<div id="get" class="action">登录</div>
+<div id="wrong" class="action">测试错误域名</div>
+<div id="cancel" class="action">测试取消</div>
+<p id="result">等待操作</p>
+<p>预期依次显示「注册成功」「登录成功」、SecurityError、AbortError。错误域名不得触发设备。无设备时应显示 NotAllowedError。</p>
+<p>该页面只检查返回数据的类型和必填字段，使用固定的本地测试挑战。登录服务还需在服务器验证挑战和签名。</p>
+</main>
+<script>
+var result = document.getElementById("result");
+var savedId;
+function check(condition) { if (!condition) throw Error("响应缺少字段"); }
+function run(id, action) {
+  document.getElementById(id).addEventListener("click", async function () {
+    result.textContent = "等待认证器";
+    try { result.textContent = await action(); }
+    catch (error) { result.textContent = error.name || String(error); }
+  });
+}
+function options() {
+  return {publicKey:{
+    challenge:new Uint8Array([7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22]),
+    rp:{name:"LavaCat local test"},
+    user:{id:new Uint8Array([1,2,3,4]),name:"local-user",displayName:"Local user"},
+    pubKeyCredParams:[{type:"public-key",alg:-7}],
+    authenticatorSelection:{residentKey:"preferred",userVerification:"preferred"},
+    timeout:30000
+  }};
+}
+run("create",async function () {
+  var c = await navigator.credentials.create(options());
+  check(c instanceof PublicKeyCredential && c.type === "public-key" && c.id.length > 0);
+  check(c.rawId instanceof ArrayBuffer && c.response instanceof AuthenticatorAttestationResponse);
+  check(c.response.clientDataJSON.byteLength && c.response.attestationObject.byteLength);
+  check(c.response.getPublicKeyAlgorithm() === -7 && c.response.getPublicKey().byteLength);
+  check(c.response.getTransports().length && c.response.getAuthenticatorData().byteLength > 55);
+  savedId = c.rawId;
+  return "注册成功";
+});
+run("get",async function () {
+  if (!savedId) return "请先注册";
+  var c = await navigator.credentials.get({publicKey:{
+    challenge:new Uint8Array([22,21,20,19,18,17,16,15,14,13,12,11,10,9,8,7]),
+    allowCredentials:[{type:"public-key",id:savedId}],timeout:30000
+  }});
+  check(c instanceof PublicKeyCredential && c.response instanceof AuthenticatorAssertionResponse);
+  check(c.response.clientDataJSON.byteLength && c.response.signature.byteLength);
+  check(c.response.authenticatorData.byteLength >= 37);
+  return "登录成功";
+});
+run("wrong",async function () {
+  var c = options();
+  c.publicKey.rp.id = "example.org";
+  await navigator.credentials.create(c);
+  return "错误：未拒绝错误域名";
+});
+run("cancel",async function () {
+  var ctrl = new AbortController();
+  var c = options();
+  c.signal = ctrl.signal;
+  ctrl.abort();
+  await navigator.credentials.create(c);
+  return "错误：未取消";
+});
+</script>
+</html>

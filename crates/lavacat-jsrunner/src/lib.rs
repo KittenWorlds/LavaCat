@@ -1,27 +1,47 @@
-//! Opt-in process boundary for issue #4. The controller has no live DOM or JS
-//! engine; the runner owns both and performs style/layout in its own process.
-//! Layout frames are immutable shared-memory archives, validated before access.
-//!
-//! This is an architectural prototype alongside the existing window path, not
-//! its replacement. Frame painting/input integration, JS heap snapshots, slot
-//! recycling, background-page merging and engine packages remain separate work.
+//! Per-page runner processes for HTML §8. The runner owns the document,
+//! script engine and layout. The controller consumes immutable, validated
+//! display lists, with the final reader returning the frame credit.
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "controller")]
 mod controller;
+mod display;
+#[cfg(any(feature = "controller", feature = "service"))]
+mod distribution;
+#[cfg(any(feature = "controller", feature = "service"))]
+pub use distribution::Mode;
+#[cfg(feature = "service")]
+pub use distribution::manifest;
+#[cfg(feature = "controller")]
+pub use distribution::{Distribution, discover};
 mod protocol;
-#[cfg(feature = "quickjs")]
+pub use protocol::{
+    Cursor, Input, KeyAction, KeyInput, Modifiers, Navigation, PageEffects, Pointer, PointerPhase,
+    Usage,
+};
+#[cfg(feature = "service")]
 mod runtime;
+#[cfg(feature = "service")]
+pub use runtime::{RealmFactory, serve};
+
 mod snapshot;
 
 #[cfg(feature = "controller")]
-pub use controller::RunnerController;
+pub use controller::{BackgroundPool, PageUpdate, RunnerController};
 pub use snapshot::{LayoutFrame, LayoutNodeView};
 
 /// Protocol ABI. A distribution must agree before a context can be created.
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 7;
+/// The browser consolidates at most four inactive tabs in one process.
+pub const MAX_BACKGROUND_PAGES: usize = 4;
+/// Maximum simultaneously retained layout frames per process.
+pub const FRAME_SLOTS: usize = 3;
 /// Limit for immutable layout frames / DOM checkpoints.
 pub const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
+
+/// Shared upper bound for an immutable HTML/subresource recovery pack.
+/// A page above this limit remains interactive but needs reload on failure.
+pub const MAX_RESOURCE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Engine-independent runner failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,5 +60,18 @@ fn error(value: impl std::fmt::Display) -> RunnerError {
 /// on this thread (WHATWG HTML §8.1.4). Stdout is reserved for bootstrap only.
 #[cfg(feature = "quickjs")]
 pub fn run_quickjs_service() -> Result<(), RunnerError> {
-    runtime::serve()
+    serve("quickjs-ng", quickjs)
+}
+
+#[cfg(feature = "quickjs")]
+fn quickjs(
+    doc: std::rc::Rc<std::cell::RefCell<lavacat_dom::Document>>,
+) -> Result<lavacat_dom::JsrtRuntime, lavacat_dom::JsrtError> {
+    lavacat_jsrt_rquickjs::Jsrt::from_shared(doc).map(lavacat_jsrt_rquickjs::Jsrt::into_runtime)
+}
+
+/// Run a Boa distribution using the same HTML §8.1.4 service and IPC ABI.
+#[cfg(feature = "boa")]
+pub fn run_boa_service() -> Result<(), RunnerError> {
+    serve("boa", |doc| Ok(lavacat_jsrt_boa::runtime(doc)))
 }

@@ -1,23 +1,15 @@
-# 2026-12-06 — Issue #23 M0: verified FFmpeg boundary
+# 2026-12-13 · LavaCat 浏览器进程与宿主能力
 
-Scope: prerequisite ADR/provisioning probes, not media playback. Keep #23 open
-for M1–M5. An ordinary reviewable PR is the delivery; do not merge unrelated PRs.
-PR #16 cannot be identified in LavaCat/MapleScenary; request its exact URL.
+以 KittenWorlds/LavaCat 的四个开放 issue 为范围，向 main 提交一个可评审的非草稿 PR。
+验收时分别记录自动化证据和必须在带设备的机器上复核的项目。
 
-Exit criteria:
-
-- Choose a whitelist-compatible binding and explicit dynamic LGPL build strategy;
-  document native ownership/Send/callback failure boundaries and native notices.
-- Register the development tool in the workspace. Keep facade unsafe/default
-  policy intact; do not introduce a dormant product media implementation.
-- Fail closed on GPL/nonfree/version3, ABI mismatch, network/protocol-enabled
-  builds; validate custom AVIO EOF/seek and malformed/container-rejected input.
-- Pin source/digest; provide native Linux/macOS/Windows check/test/smoke CI.
-- Default/no-default feature checks; format/Clippy; root regression CI,
-  deny/about (including the optional native graph), native provenance artifacts.
-- Architecture review of source/API boundaries; no WPT claim for this tool.
-- Non-draft PR with all relevant checks green and mergeable status verified.
-
-CI uncovered RUSTSEC-2026-0592 in the existing url 2.5.8 lock. Fix with
-url >=2.5.9, bump network to 0.1.7, test the upstream URL Standard origin
-vectors (including deep nesting), regenerate notices and rerun safety gates.
+- #4：页面进程持有 DOM、引擎、样式和排版。窗口通过版本化的 IPC 获取不可变帧，
+  派发输入，处理切换、回滚、心跳、恢复和资源上限。用真子进程测失败路径。
+- #16：MapleScenary 按 issue 要求独立维护。验证其外部 crate、动态库及 Zig 消费端
+  的互操作性，记录平台、许可证与对应修订版。
+- #22：实现异步宿主请求、WebAuthn 校验、测试认证器、USB 和平台适配、
+  导航取消与模态交互。以脚本注册和登录、异常矩阵、签名向量和模拟 I/O 验证。
+- #23：在 M0 选型与原生构建之上实现受控解码、Range、音频时钟、元素布局与绘制、
+  脚本状态和事件。用三种容器夹具、损坏输入、网络和播放测试验证。
+- 共用门禁：版本、ADR、验收页、依赖归属、fmt/check/test/clippy、feature、MSRV、
+  deny/about、原生 CI、PR 冲突与检查状态。手工设备验收与 WPT 声明按实际结果填写。

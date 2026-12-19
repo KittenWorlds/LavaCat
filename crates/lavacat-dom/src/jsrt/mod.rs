@@ -47,10 +47,17 @@
 mod gate;
 mod host;
 mod registry;
+mod shim;
 mod timers;
+pub use shim::DOM_BINDINGS;
+/// Host task bindings shared by all runners (WebAuthn §5.1, HTML §4.8.11).
+pub const HOST_BINDINGS: &str = include_str!("capabilities.js");
 
 pub use gate::{JsrtGate, JsrtListener, ListenerHandle};
-pub use host::{ScriptError, ScriptErrorKind, ScriptHost};
+pub use host::{
+    HostCompletion, HostError, HostOperation, HostRequest, HostRequestId, ScriptError,
+    ScriptErrorKind, ScriptHost,
+};
 pub use registry::{BindingError, DomRegistry, GetComputedStyleHook, QuerySelectorHook};
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -129,6 +136,10 @@ pub struct ListenerInvocation {
     pub target_index: usize,
     /// 当前正在调用监听器的节点索引值（DOM `event.currentTarget` 语义）。
     pub current_target_index: usize,
+    /// UI Events §5–6 的宿主输入字典，合成事件不携带。
+    pub input_json: Option<String>,
+    /// DOM §2.9 已执行的监听器是否设置 canceled 标志。
+    pub default_prevented: bool,
 }
 
 /// 监听器拉起结果（引擎无关载荷）。
@@ -144,8 +155,22 @@ pub struct ListenerOutcome {
     pub prevented: bool,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ExecutionState {
+    globals: String,
+    timers: Vec<(u32, u64, Option<u64>)>,
+}
+
+fn recovery_error(_: impl std::fmt::Display) -> JsrtError {
+    JsrtError::Script(ScriptError::new(
+        ScriptErrorKind::Runtime,
+        "invalid or oversized execution checkpoint",
+    ))
+}
+
 /// 泵运行状态（crate 内部件）：任务队列 / 定时器 / JS 监听器表 / 钩子 / 嵌套层级。
 pub(crate) struct RuntimeState {
+    requests: host::Requests,
     /// 宏任务与 DOM 微任务队列（K1 `EventLoop`，微任务位已填充）。
     pub(crate) event_loop: EventLoop,
     /// 定时器注册表（`setTimeout` / `setInterval` 共用 ID 空间）。
@@ -168,6 +193,7 @@ impl RuntimeState {
 
     fn with_timer_clock(clock: Box<dyn Fn() -> u64>) -> Self {
         Self {
+            requests: host::Requests::default(),
             event_loop: EventLoop::new(),
             timers: timers::TimerRegistry::with_clock(clock),
             listeners: gate::ListenerTable::default(),
@@ -264,6 +290,88 @@ impl JsrtRuntime {
         }
     }
 
+    /// Set the secure context flag from the final navigation URL before script
+    /// installation (Secure Contexts §3.1). Defaults to false.
+    pub fn set_secure_context(&mut self, secure: bool) {
+        self.state.borrow_mut().requests.secure = secure;
+    }
+
+    /// Take the current realm's outbound requests in submission order.
+    pub fn take_requests(&mut self) -> Vec<HostRequest> {
+        self.state.borrow_mut().requests.drain()
+    }
+
+    /// Queue a result for the next HTML task. Late/duplicate replies are ignored.
+    pub fn complete(&mut self, completion: HostCompletion) -> bool {
+        self.state.borrow_mut().requests.complete(completion)
+    }
+
+    /// Update an HTMLMediaElement before its next event (HTML §4.8.11).
+    pub fn update_media(&mut self, node: NodeId, json: &str) -> Result<(), JsrtError> {
+        if json.len() > host::MAX_MESSAGE {
+            return Err(JsrtError::Script(ScriptError::new(
+                ScriptErrorKind::Runtime,
+                "oversize media state",
+            )));
+        }
+        self.host
+            .update_media(node, json)
+            .map_err(JsrtError::Script)
+    }
+
+    /// Pause or resume the active-document clock (HTML §8.6). The owner
+    /// also stops pumping tasks while this document is suspended.
+    pub fn freeze_timers(&mut self, frozen: bool) {
+        self.state.borrow_mut().timers.freeze(frozen);
+    }
+
+    /// Capture same-engine recovery data between HTML §8 tasks. Closures,
+    /// native objects, activation and outstanding host operations are excluded.
+    pub fn save_state(&mut self) -> Result<String, JsrtError> {
+        let globals = self.host.save_globals().map_err(JsrtError::Script)?;
+        let timers = self.state.borrow().timers.remaining();
+        let data =
+            serde_json::to_string(&ExecutionState { globals, timers }).map_err(recovery_error)?;
+        if data.len() > 512 * 1024 {
+            return Err(recovery_error(data.len()));
+        }
+        Ok(data)
+    }
+
+    /// Complete realm reconstruction after reinstalling the document's scripts.
+    /// Supply no execution data on a distribution switch (HTML §8.1).
+    pub fn finish_replay(&mut self, data: Option<&str>) -> Result<(), JsrtError> {
+        let saved = match data {
+            Some(data) if data.len() > 512 * 1024 => return Err(recovery_error(data.len())),
+            Some(data) => {
+                Some(serde_json::from_str::<ExecutionState>(data).map_err(recovery_error)?)
+            }
+            None => None,
+        };
+        self.host
+            .restore_globals(saved.as_ref().map_or("{}", |state| state.globals.as_str()))
+            .map_err(JsrtError::Script)?;
+        let mut state = self.state.borrow_mut();
+        state.requests.discard_replay();
+        if let Some(saved) = saved {
+            state.timers.restore(saved.timers);
+        }
+        Ok(())
+    }
+
+    /// Host-confirmed activation-triggering input (HTML §6.4). The JS
+    /// dispatchEvent binding always uses the ordinary dispatch entry point.
+    pub fn dispatch_user_input(
+        &self,
+        target: NodeId,
+        event: &mut Event,
+    ) -> Result<bool, JsrtError> {
+        let previous = std::mem::replace(&mut self.state.borrow_mut().requests.active, true);
+        let result = self.dispatch(target, event);
+        self.state.borrow_mut().requests.active = previous;
+        result
+    }
+
     /// 注入 querySelector 钩子（测试注入点；chrome T3 装配 css 选择器匹配）。
     pub fn set_query_selector_hook(&mut self, hook: QuerySelectorHook) {
         self.state.borrow_mut().query_selector = Some(hook);
@@ -335,6 +443,11 @@ impl JsrtRuntime {
     pub fn pump(&mut self) -> Result<PumpStatus, JsrtError> {
         loop {
             self.checkpoint()?;
+            let reply = self.state.borrow_mut().requests.pop();
+            if let Some(reply) = reply {
+                self.host.complete(reply).map_err(JsrtError::Script)?;
+                continue;
+            }
             if self.run_next_macrostep()? {
                 continue;
             }

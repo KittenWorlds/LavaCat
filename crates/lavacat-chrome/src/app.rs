@@ -1,43 +1,40 @@
-//! winit + wgpu 呈现：窗口、输入转译与 Pixmap 上屏。
-//!
-//! 本模块的 winit/GPU 胶水是无法在无头环境自动化测试的薄层：窗口创建、
-//! surface 配置、纹理上传与 blit 呈现。所有可测试逻辑（管线、渲染线程、
-//! UI 状态机）都在其余模块并有单测覆盖；交互事件接线与生命周期派发集中在
-//! 子模块 [`events`]（纯函数部分有无头单测，K1 T3）。
-//!
-//! 呈现路径：页面 + 地址栏 → Scene → [`RenderThread`]（隔离线程 +
-//! `catch_unwind`）→ Pixmap → `wgpu` 纹理 → 全屏 `textureLoad` blit →
-//! surface present。像素 1:1 上屏，无缩放采样。
-
-use std::cell::RefCell;
-use std::rc::Rc;
+//! winit dispatches native input and presents a single composited Pixmap.
+//! Only the runner knows the DOM, script state and hit-test tree. The browser
+//! owns navigation, media devices, credential UI and the final clipboard write.
+use crate::media::{Delivery, MediaHost};
+use crate::render::{RenderError, RenderThread, SharedFrame};
+use crate::runner::{Action, Change, Metrics, Notice, Worker};
+use crate::webauthn::Credentials;
+use lavacat_dom::HostOperation;
+use lavacat_jsrunner::{
+    Cursor, Input, KeyAction, KeyInput, LayoutFrame, Mode, Modifiers, Navigation, PageEffects,
+    Pointer, PointerPhase,
+};
+use lavacat_paint::{Pixmap, Scene, Size};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-use lavacat_dom::{DeltaMode, NodeId};
-use lavacat_layout::{Fragment, TextMap};
+use tasks::{DefaultAction, Tasks};
+use winit::event_loop::ControlFlow;
+mod events;
+mod panel;
+mod session;
+mod tasks;
+#[cfg(test)]
+mod tests_session;
 use lavacat_network::{CachedFetcher, NetworkFetcher, ReqwestFetcher};
-use lavacat_paint::{Pixmap, Scene, Size};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
 use crate::history::History;
-use crate::pipeline::{self, HoverKind, Page};
-use crate::render::{PageFrame, RenderError, RenderThread};
 use crate::scrollbar::{self, ScrollGeometry, Scrollbar, ScrollbarHit};
-use crate::selection::{self, Selection};
 use crate::ui::{self, AddressBar, BAR_HEIGHT, BarCommand, CaretDirection, UiEvent};
-
-mod events;
 
 /// 滚轮一格（LineDelta 1.0）对应的滚动距离，px。
 const WHEEL_LINE_PX: f32 = 40.0;
-
-/// 双击判定窗口。
-const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 /// 应用错误。
 #[derive(Debug)]
@@ -59,55 +56,21 @@ impl std::fmt::Display for AppError {
 
 impl std::error::Error for AppError {}
 
-/// 后台抓取完成后经事件代理送回的载荷。
+type Notify = Arc<dyn Fn(BackgroundEvent) -> bool + Send + Sync>;
+
 enum BackgroundEvent {
-    /// 抓取数据面（HTML + 子资源字节/像素）就绪。载荷装箱（与单元变体
-    /// 并列时避免枚举整体膨胀）。
-    PageLoaded(Box<PageLoadedPayload>),
-    /// 字体字节就绪（K4 T3）：注册进会话注册表，有新注册触发恰好一轮
-    /// 重排 + 重绘。
-    FontsReady(Box<FontsReadyPayload>),
-    /// favicon 就绪（K13 T2）：后台抓取 + 解码完成（或静默降级为
-    /// `None`）。`page_base` 用于跨页门控：页面已离开时不污染新页图标槽。
-    FaviconReady(Box<FaviconReadyPayload>),
-    /// 渲染线程完成一份光栅作业（异步呈现：主线程发请求即返回，不阻塞
-    /// 等待——巨页帧可达数十秒，阻塞会让窗口进入系统「无响应」状态并
-    /// 触发 WM_PAINT/WM_SIZE 重绘风暴）。
+    PageLoaded {
+        epoch: u64,
+        result: Result<(String, String), String>,
+    },
+    FaviconReady {
+        epoch: u64,
+        url: String,
+        image: Option<Arc<lavacat_paint::Image>>,
+    },
+    Runner(Box<Notice>),
     FrameReady,
 }
-
-/// [`BackgroundEvent::FontsReady`] 的载荷（K4 T3）：抓取成功的字体字节 +
-/// 描述符。`base_url` 是发起抓取的页面文档 base（302 落点即最终 URL；
-/// 跨页保护：页面已离开时只入库，不重排当前页）。
-struct FontsReadyPayload {
-    base_url: String,
-    fonts: Vec<crate::resources::FetchedFont>,
-}
-
-/// [`BackgroundEvent::FaviconReady`] 的载荷（K13 T2）：favicon 抓取产物 +
-/// 发起页 base（跨页门控）。`image: None` 表示 link 缺席回落 / 抓取 /
-/// 解码失败的静默降级——门控通过后主线程直接清图标槽即可。
-struct FaviconReadyPayload {
-    page_base: String,
-    url: String,
-    image: Option<Arc<lavacat_paint::Image>>,
-}
-
-/// [`BackgroundEvent::PageLoaded`] 的载荷。
-///
-/// K1 起载荷只携带全 `Send` 数据面（[`crate::resources::FetchedPageData`]）：
-/// `Document` 含监听器注册表（!Send）只能在主线程构建——后台线程只投
-/// 信号与字节，不触碰 Document。K3 T5 起后台编排同步完成（解析 + settle）
-/// 后事件才到达，生命周期门控在到达点即满足，不再携带中途信号字段。
-struct PageLoadedPayload {
-    url: String,
-    /// 文档 base：响应最终 URL（重定向落点）；错误路径与请求 URL 同值
-    /// （错误页无子资源，不参与查表）。
-    base_url: String,
-    /// 抓取产物；错误携带用户可读信息。
-    result: Result<crate::resources::FetchedDocument, String>,
-}
-
 /// 启动浏览器窗口。阻塞直至窗口关闭。
 ///
 /// # Errors
@@ -118,7 +81,7 @@ pub fn run() -> Result<(), AppError> {
         .build()
         .map_err(|error| AppError::Window(error.to_string()))?;
     let proxy = event_loop.create_proxy();
-    let mut app = BrowserApp::new(proxy);
+    let mut app = BrowserApp::new(Arc::new(move |event| proxy.send_event(event).is_ok()));
     event_loop
         .run_app(&mut app)
         .map_err(|error| AppError::Window(error.to_string()))
@@ -139,83 +102,84 @@ struct Gpu {
     staging_cache: Option<((u32, u32, u32), Vec<u8>)>,
 }
 
-/// 页面左键按下手势（链接目标在按下时解析，释放且未拖动才导航；
-/// 命中节点存入 `Press`，供 mousedown/mouseup/click 派发作目标）。
-struct Press {
-    x: f32,
-    y: f32,
-    link: Option<String>,
-    /// mousedown 时命中测试的节点（无命中为 None，事件退回文档根）。
-    node: Option<NodeId>,
-}
-
 /// 容器滚动条拖拽状态（K6）：目标容器 + 该容器自己的滚动条状态机实例
 /// （抓取偏移存于其中）——与视口滚动条状态完全隔离，拖容器滚动条不触碰
 /// 视口滚动量；几何每次事件按当前布局重取。
 struct ContainerDrag {
-    node: NodeId,
+    node: u64,
     scrollbar: Scrollbar,
 }
 
-/// 浏览器应用状态。
+struct Area {
+    node: u64,
+    padding_box: lavacat_paint::Rect,
+    scroll: f32,
+    max_scroll: f32,
+}
+
+/// Browser-owned, per-tab state. Inactive documents live in BackgroundPool.
+struct Tab {
+    id: u64,
+    history: History,
+    base: String,
+    scroll: f32,
+}
+impl Tab {
+    fn blank(id: u64) -> Self {
+        Self {
+            id,
+            history: History::new("about:blank"),
+            base: "about:blank".into(),
+            scroll: 0.,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Activation {
+    to: u64,
+    create: bool,
+    close: bool,
+}
+
 struct BrowserApp {
-    proxy: EventLoopProxy<BackgroundEvent>,
+    proxy: Notify,
     window: Option<Arc<Window>>,
     gpu: Option<Gpu>,
-    renderer: Option<RenderThread>,
-    /// 网络接驳缝：后端可整体替换（reqwest 实现或其他 `NetworkFetcher`）。
-    fetcher: Option<Arc<dyn NetworkFetcher>>,
-    /// @font-face 字体编排会话（K4 T3）：会话级注册表 + 已注册 URL 集。
-    fonts: crate::resources::FontOrchestrator,
-    /// favicon 会话编排（K13 T2）：会话级像素缓存 + 去重。
+    worker: Option<Worker>,
+    renderer: Option<Arc<RenderThread>>,
+    fetcher: Arc<dyn NetworkFetcher>,
+    credentials: Credentials,
+    media: MediaHost,
+    recovery_reload: Option<Instant>,
+    media_due: Option<Instant>,
+    timer: Option<Instant>,
+    probe: Option<Instant>,
+    busy: bool,
+    pending: Option<Action>,
+    tasks: Tasks,
+    epoch: u64,
+    frame: Option<LayoutFrame>,
+    metrics: Metrics,
+    panel: bool,
+    failure: Option<String>,
     favicons: crate::resources::FaviconOrchestrator,
-    /// 当前显示页的 base（favicon 跨页门控：回包 `page_base` 不匹配即丢弃）。
-    page_base: String,
     shaper: lavacat_text::ParleyTextShaper,
     bar: AddressBar,
-    history: History,
-    /// DOM 宏任务队列（K1）：生命周期事件经 post_task 派发、
-    /// `run_pending_tasks` 排空（FIFO，派发中 post 不重入）。
-    dom_loop: lavacat_dom::EventLoop,
-    /// 当前页面的脚本会话（K5 T3）：引擎实例 + 注入钩子 + 重排脏位。
-    /// 随页面同生共死：页面安装点重建，导航换页丢弃。
-    script: Option<crate::script::ScriptSession>,
-    /// 滚动条交互状态（悬停 / 拖拽）。
+    tab: Tab,
+    inactive: VecDeque<Tab>,
+    next_tab: u64,
+    activating: Option<Activation>,
     scrollbar: Scrollbar,
-    /// 容器滚动条悬停的容器（K6；配色反馈）。
-    container_hover: Option<NodeId>,
-    /// 容器滚动条拖拽状态（K6）。
+    container_hover: Option<u64>,
     container_drag: Option<ContainerDrag>,
-    /// Alt 修饰键按住状态（后退/前进快捷键）。
-    alt_down: bool,
-    /// Ctrl 修饰键按住状态（快捷键映射）。
-    ctrl_down: bool,
-    /// Shift 修饰键按住状态（地址栏扩选）。
-    shift_down: bool,
-    page: Option<Page>,
-    /// 当前页面布局好的根片段（滚动时按偏移重建显示列表）。
-    root: Option<Fragment>,
-    /// 当前布局的文本地图（选区命中/矩形/复制文本）。
-    text_map: Option<TextMap>,
-    /// 页面文本选区（端点按文本节点 + 源偏移保存，重排后重新解析）。
-    selection: Selection,
-    /// 页面左键按下手势：释放时判定「点击链接」还是「拖拽选择」。
-    press: Option<Press>,
-    /// 上一次点击的时间与位置（双击选词）。
-    last_click: Option<(Instant, f32, f32)>,
-    /// 根片段内容总高，px（滚动条与 clamp 的依据）。
+    modifiers: Modifiers,
+    pressed: bool,
     content_height: f32,
-    /// 页面滚动量，px ∈ [0, max_scroll]。
-    scroll_y: f32,
     cursor: (f32, f32),
-    /// 当前系统光标种类（仅在变化时调用 `set_cursor`）。
-    hover: HoverKind,
-    /// 页面坐标系显示列表缓存（M6）：滚动复用，导航/重排/选区失效。
-    scene_cache: pipeline::SceneCache,
-    /// 页面代次：每次重排（导航 / resize 后 relayout）+1，作缓存键。
+    hover: Cursor,
     page_generation: u64,
-    /// resize 合帧器（M6）：连发 Resized 折叠到下一次重绘。
-    resize_coalescer: pipeline::ResizeCoalescer,
+    render_epoch: u64,
     /// 最近一次 Resized 的物理尺寸（去重：Windows 对无响应窗口的 ghost
     /// 恢复会重发同尺寸 WM_SIZE，逐事件全管线会把长帧变成重排循环）。
     last_resize: Option<(u32, u32)>,
@@ -231,44 +195,48 @@ struct BrowserApp {
 }
 
 impl BrowserApp {
-    fn new(proxy: EventLoopProxy<BackgroundEvent>) -> Self {
-        // 字体注册表先于整形器创建：整形器经 with_registry 接线（K4 T3），
-        // 此后 register 即生效、无需重建（lavacat-text T2 语义）。
-        let fonts = crate::resources::FontOrchestrator::new();
-        let shaper = lavacat_text::ParleyTextShaper::with_registry(fonts.registry());
+    fn new(proxy: Notify) -> Self {
+        let fetcher: Arc<dyn NetworkFetcher> = Arc::new(CachedFetcher::new(
+            ReqwestFetcher::with_timeout(Duration::from_secs(30)).expect("network fetcher"),
+        ));
         Self {
             proxy,
             window: None,
             gpu: None,
+            worker: None,
             renderer: None,
-            fetcher: None,
-            fonts,
+            credentials: Credentials::default(),
+            media: MediaHost::new(fetcher.clone()),
+            fetcher,
+            recovery_reload: None,
+            media_due: None,
+            timer: None,
+            probe: None,
+            busy: false,
+            pending: None,
+            tasks: Tasks::default(),
+            epoch: 0,
+            frame: None,
+            metrics: Metrics::default(),
+            panel: false,
+            failure: None,
             favicons: crate::resources::FaviconOrchestrator::new(),
-            page_base: String::new(),
-            shaper,
+            shaper: lavacat_text::ParleyTextShaper::new(),
             bar: AddressBar::new("about:blank"),
-            history: History::new("about:blank"),
-            dom_loop: lavacat_dom::EventLoop::new(),
-            script: None,
+            tab: Tab::blank(1),
+            inactive: VecDeque::new(),
+            next_tab: 2,
+            activating: None,
             scrollbar: Scrollbar::new(),
             container_hover: None,
             container_drag: None,
-            alt_down: false,
-            ctrl_down: false,
-            shift_down: false,
-            page: None,
-            root: None,
-            text_map: None,
-            selection: Selection::new(),
-            press: None,
-            last_click: None,
-            content_height: 0.0,
-            scroll_y: 0.0,
-            cursor: (0.0, 0.0),
-            hover: HoverKind::Default,
-            scene_cache: pipeline::SceneCache::new(),
+            modifiers: Modifiers::default(),
+            pressed: false,
+            content_height: 0.,
+            cursor: (0., 0.),
+            hover: Cursor::Default,
             page_generation: 0,
-            resize_coalescer: pipeline::ResizeCoalescer::default(),
+            render_epoch: 0,
             last_resize: None,
             render_results: None,
             render_reply: None,
@@ -276,7 +244,6 @@ impl BrowserApp {
             frame_dirty: false,
         }
     }
-
     /// 窗口创建后的初始化：GPU、渲染线程、默认页。
     fn initialize(&mut self, window: Arc<Window>) {
         // 窗口句柄必须先存下来：redraw / resize / 事件处理都依赖它，
@@ -296,38 +263,76 @@ impl BrowserApp {
         self.render_results = Some(render_receiver);
         self.render_reply = Some(render_reply);
         let proxy = self.proxy.clone();
-        self.renderer = Some(RenderThread::spawn(
+
+        let renderer = Arc::new(RenderThread::spawn(
             Arc::new(lavacat_paint::VelloCpuRasterizer::new()),
             Arc::new(move || {
-                let _ = proxy.send_event(BackgroundEvent::FrameReady);
+                proxy(BackgroundEvent::FrameReady);
             }),
         ));
-        // 启动路径用 fail-fast：TLS 后端不可用时浏览器本就无法工作，
-        // 带着半初始化的状态继续跑不如立刻退出（渲染路径才需要降级）。
-        // 整请求超时 30s：真实站点挂起时不无限占住加载状态。
-        // 抓取栈接 HTTP 内存缓存（K3 T4/T5）：主文档与子资源共用同一实例，
-        // 同 URL 二次导航 / 重复子资源直接命中缓存，不再打网络。
-        self.fetcher = Some(Arc::new(CachedFetcher::new(
-            ReqwestFetcher::with_timeout(Duration::from_secs(30)).expect("network fetcher"),
-        )));
-        self.show_blank();
-        window.request_redraw();
-    }
-
-    /// 显示空白页（`about:blank` 等内部 scheme 走这里，不经网络）。
-    fn show_blank(&mut self) {
-        self.bar.set_url("about:blank");
-        self.script = None;
-        self.bar.set_favicon(None);
-        self.page_base.clear();
-        self.set_page(pipeline::load_page("", ""), true);
-        // 内部页生命周期：主线程本地解析完成、零子资源编排 = 立即 settle
-        self.dispatch_page_lifecycle(pipeline::PendingLifecycle {
-            dom_content_loaded: true,
-            load: true,
+        self.renderer = Some(renderer.clone());
+        let proxy = self.proxy.clone();
+        let worker = std::env::current_exe().and_then(|mut path| {
+            path.pop();
+            Worker::spawn(path, renderer, move |notice| {
+                proxy(BackgroundEvent::Runner(Box::new(notice)))
+            })
         });
+        match worker {
+            Ok(worker) => self.worker = Some(worker),
+            Err(err) => {
+                self.fail(format!("Cannot start controller: {err}"));
+                return;
+            }
+        }
+        #[cfg(windows)]
+        let handle = {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            match window.window_handle().map(|h| h.as_raw()) {
+                Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
+                _ => 0,
+            }
+        };
+        #[cfg(not(windows))]
+        let handle = 0;
+        self.credentials = Credentials::new(handle);
+        self.load("about:blank");
     }
 
+    fn receive(&mut self, event: BackgroundEvent) {
+        match event {
+            BackgroundEvent::PageLoaded { epoch, result } if epoch == self.epoch => {
+                self.page_loaded(result)
+            }
+            BackgroundEvent::FaviconReady {
+                epoch,
+                url,
+                image: Some(image),
+            } if epoch == self.epoch => {
+                self.favicons.store(&url, image.clone());
+                self.bar.set_favicon(Some(image));
+                self.repaint();
+            }
+            BackgroundEvent::Runner(notice) => self.notice(*notice),
+            BackgroundEvent::FrameReady => self.present_finished_frames(),
+            _ => {}
+        }
+    }
+
+    fn repaint(&self) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+    fn viewport(&self) -> [f32; 2] {
+        self.window.as_ref().map_or([800., 600.], |w| {
+            let size = w.inner_size();
+            [
+                (size.width as f32).max(1.),
+                (size.height as f32 - BAR_HEIGHT).max(1.),
+            ]
+        })
+    }
     /// 当前视口与内容对应的滚动几何；窗口未创建时为 `None`。
     fn geometry(&self) -> Option<ScrollGeometry> {
         let window = self.window.as_ref()?;
@@ -342,47 +347,36 @@ impl BrowserApp {
 
     /// 直接设置滚动量并请求重绘。
     fn set_scroll(&mut self, scroll: f32) {
-        self.scroll_y = scroll;
+        self.tab.scroll = scroll;
         if let Some(window) = &self.window {
             window.request_redraw();
         }
     }
 
-    /// 设置容器滚动偏移并请求重绘（K6）。
-    ///
-    /// 容器滚动重建场景（偏差）：偏移烘进页面坐标系显示列表，经页面代次
-    /// 推进使 SceneCache 失效——与视口滚动的 `Scene::translated` 零 emit
-    /// 路径不同（基准四断言保持的是后者）。
-    fn set_container_scroll(&mut self, node: NodeId, offset: f32) {
-        if let Some(page) = self.page.as_mut() {
-            page.scroll_offsets.insert(node, offset);
-        }
-        self.page_generation = self.page_generation.wrapping_add(1);
-        if let Some(window) = &self.window {
-            window.request_redraw();
-        }
+    fn set_container_scroll(&mut self, node: u64, offset: f32) {
+        self.tasks.push(Input::ScrollContainer(node, offset));
     }
 
-    /// 当前可滚动容器的滚动条区域（K6）：pipeline 页面坐标 + 视口滚动
-    /// 平移（外层先、内层后排列；命中测试应从内层开始）。
-    fn container_scroll_areas(&self) -> Vec<pipeline::ContainerScrollArea> {
-        let Some(page) = self.page.as_ref() else {
+    // Both drawing and hit testing use this same window-space translation.
+    fn container_scroll_areas(&self) -> Vec<Area> {
+        let Some(frame) = &self.frame else {
             return Vec::new();
         };
-        let Some(root) = self.root.as_ref() else {
-            return Vec::new();
-        };
-        let mut areas = pipeline::collect_container_scroll_areas(root, &page.scroll_offsets);
-        let dy = BAR_HEIGHT - self.scroll_y;
-        for area in &mut areas {
-            area.padding_box.y += dy;
-        }
-        areas
+        frame
+            .scroll_areas()
+            .map(|(node, mut padding_box, scroll, max_scroll)| {
+                padding_box.y += BAR_HEIGHT - self.tab.scroll;
+                Area {
+                    node,
+                    padding_box,
+                    scroll,
+                    max_scroll,
+                }
+            })
+            .collect()
     }
-
     /// 光标下的容器滚动条（K6）：返回容器节点；内层优先，无命中为 `None`。
-    fn container_scrollbar_at(&self, x: f32, y: f32) -> Option<NodeId> {
-        let page_y = y - BAR_HEIGHT + self.scroll_y;
+    fn container_scrollbar_at(&self, x: f32, y: f32) -> Option<u64> {
         let areas = self.container_scroll_areas();
         for area in areas.iter().rev() {
             let geometry = ScrollGeometry::for_container(
@@ -394,7 +388,7 @@ impl BrowserApp {
                 &geometry,
                 area.scroll,
                 x - area.padding_box.x,
-                page_y - area.padding_box.y,
+                y - area.padding_box.y,
             );
             if hit != ScrollbarHit::None {
                 return Some(area.node);
@@ -402,146 +396,59 @@ impl BrowserApp {
         }
         None
     }
-
-    /// 把已解析页面按当前视口级联并布局。
-    ///
-    /// 每次都重级联：视口单位（vw/vh）在 computed 阶段折算，resize 后
-    /// 必须取新视口。`reset_scroll` 为 false 时保留滚动量（resize 重排
-    /// 场景），但按新视口与内容高重新 clamp。
-    fn set_page(&mut self, page: Page, reset_scroll: bool) {
-        self.root = None;
-        self.text_map = None;
-        // 新页面节点 id 从 arena 重新分配：容器滚动条状态不得跨页引用旧 id
-        self.container_hover = None;
-        self.container_drag = None;
-        self.page = Some(page);
-        // 导航后的第一帧是全新布局：缓存作废由代次推进表达
-        self.relayout();
-        if reset_scroll {
-            self.scroll_y = 0.0;
-        }
-        if let Some(window) = &self.window {
-            window.request_redraw();
-        }
-    }
-
-    /// 按当前视口重级联 + 重排当前页面（M6：resize 合帧后每帧至多一次）。
-    ///
-    /// 由 [`Self::set_page`]（导航）与 `RedrawRequested`（resize 合帧）共用：
-    /// 视口单位折算、文本地图重建、选区端点重解析、滚动 clamp、代次推进
-    /// （使场景缓存失效）都在这里。
-    fn relayout(&mut self) {
-        let (viewport_width, viewport_height) = self
-            .window
-            .as_ref()
-            .map(|window| {
-                let size = window.inner_size();
-                (size.width as f32, size.height as f32)
-            })
-            .unwrap_or((800.0, 600.0));
-        let Some(mut page) = self.page.take() else {
-            return;
-        };
-        pipeline::recascade(
-            &mut page,
-            lavacat_css::MediaViewport {
-                width: viewport_width,
-                height: viewport_height,
-            },
-        );
-        let root = pipeline::layout_page(&page, &self.shaper, viewport_width);
-        self.content_height = root
-            .as_ref()
-            .map(|root| root.border_box.height)
-            .unwrap_or(0.0);
-        self.root = root;
-        self.page = Some(page);
-        // 文本地图随布局重建；已有选区按新布局夹取端点（resize 后保持选中）。
-        self.text_map = self.root.as_ref().map(TextMap::new);
-        if self.selection.positions().is_some() {
-            match &self.text_map {
-                Some(map) => {
-                    self.selection.resolve(map);
-                }
-                None => self.selection.clear(),
-            }
-        }
-        // 新布局结果：页面坐标系场景整体重建（缓存失效）
-        self.page_generation = self.page_generation.wrapping_add(1);
-        if let Some(geometry) = self.geometry() {
-            self.scroll_y = scrollbar::clamp_scroll(self.scroll_y, geometry.max_scroll());
-        }
-        // K6：容器滚动偏移保留并 clamp 到新 scrollable overflow（scrollTop
-        // 语义——布局与滚动解耦，重排可能改变各容器的可滚范围）
-        if let Some(root) = self.root.as_ref()
-            && let Some(page) = self.page.as_mut()
-        {
-            pipeline::clamp_scroll_offsets(root, &mut page.scroll_offsets);
-        }
-    }
-
     /// 滚动 `delta` px（正值向下看更多内容），并按当前视口 clamp。
     fn scroll_by(&mut self, delta: f32) {
         let Some(geometry) = self.geometry() else {
             return;
         };
-        let target = scrollbar::clamp_scroll(self.scroll_y + delta, geometry.max_scroll());
+        let target = scrollbar::clamp_scroll(self.tab.scroll + delta, geometry.max_scroll());
         self.set_scroll(target);
     }
 
-    /// 按光标位置更新系统光标形状（仅在种类变化时调用 `set_cursor`）。
-    ///
-    /// 拖拽滚动条期间不覆盖（拖拽是明确的指代动作）。
-    fn update_cursor_icon(&mut self) {
+    fn update_cursor_icon(&self) {
         if self.scrollbar.is_dragging() {
             return;
         }
+        let Some(window) = &self.window else {
+            return;
+        };
         let (x, y) = self.cursor;
-        let viewport_width = self
-            .window
-            .as_ref()
-            .map_or(0.0, |window| window.inner_size().width as f32);
-        let kind = if y <= BAR_HEIGHT {
-            // 工具带：输入框范围内是 I 形，其余默认
-            let input = ui::input_rect(viewport_width);
+        let input = ui::input_rect(window.inner_size().width as f32);
+        let icon = if self.credentials.prompt().is_some()
+            || self.container_hover.is_some()
+            || self.scrollbar.is_hovered()
+        {
+            CursorIcon::Default
+        } else if y <= BAR_HEIGHT {
             if x >= input.x && x <= input.x + input.width {
-                HoverKind::Text
+                CursorIcon::Text
             } else {
-                HoverKind::Default
+                CursorIcon::Default
             }
         } else {
-            match (&self.page, &self.root) {
-                (Some(page), Some(root)) => {
-                    // 窗口坐标 → 页面坐标（与命中测试/导航同一换算）
-                    pipeline::hover_kind(page, root, x, y - BAR_HEIGHT + self.scroll_y)
-                }
-                _ => HoverKind::Default,
+            match self.hover {
+                Cursor::Text => CursorIcon::Text,
+                Cursor::Link => CursorIcon::Pointer,
+                Cursor::Default => CursorIcon::Default,
             }
         };
-        if kind != self.hover {
-            self.hover = kind;
-            if let Some(window) = &self.window {
-                window.set_cursor(cursor_icon(kind));
-            }
-        }
+        window.set_cursor(icon);
     }
-
     /// 页面区域左键按下：视口滚动条优先，其次容器滚动条（K6，内层优先；
     /// 拖拽/翻页都只作用于容器，不触碰视口滚动），最后开始选择手势
     /// （点击链接在释放且未拖动时导航）。
     fn press_page(&mut self, x: f32, y: f32) {
         if let Some(geometry) = self.geometry()
-            && self.scrollbar.hit(&geometry, self.scroll_y, x, y) != ScrollbarHit::None
+            && self.scrollbar.hit(&geometry, self.tab.scroll, x, y) != ScrollbarHit::None
         {
-            self.press = None;
             self.container_drag = None;
-            if let Some(scroll) = self.scrollbar.on_press(&geometry, self.scroll_y, x, y) {
+            if let Some(scroll) = self.scrollbar.on_press(&geometry, self.tab.scroll, x, y) {
                 self.set_scroll(scrollbar::clamp_scroll(scroll, geometry.max_scroll()));
             }
             return;
         }
         // 容器滚动条（K6）：绘制次序外层先、内层后（内层在上），命中同序
-        let page_y = y - BAR_HEIGHT + self.scroll_y;
+
         let areas = self.container_scroll_areas();
         for area in areas.iter().rev() {
             let geometry = ScrollGeometry::for_container(
@@ -549,12 +456,12 @@ impl BrowserApp {
                 area.padding_box.height,
                 area.max_scroll,
             );
-            let local = (x - area.padding_box.x, page_y - area.padding_box.y);
+            let local = (x - area.padding_box.x, y - area.padding_box.y);
             if Scrollbar::new().hit(&geometry, area.scroll, local.0, local.1) == ScrollbarHit::None
             {
                 continue;
             }
-            self.press = None;
+
             let mut scrollbar = Scrollbar::new();
             if let Some(scroll) = scrollbar.on_press(&geometry, area.scroll, local.0, local.1) {
                 // 轨道点击翻页：作用于容器，不影响视口滚动
@@ -571,92 +478,29 @@ impl BrowserApp {
             }
             return;
         }
-        self.begin_page_gesture(x, y);
-    }
-
-    /// 开始一次页面点击/选择手势。
-    fn begin_page_gesture(&mut self, x: f32, y: f32) {
-        let page_y = y - BAR_HEIGHT + self.scroll_y;
-        // 单次命中测试同时供事件目标与链接解析（hit_test_ex 结果 → 事件节点；
-        // K6：计入容器滚动偏移）
-        let offsets = self
-            .page
-            .as_ref()
-            .map(|page| page.scroll_offsets.clone())
-            .unwrap_or_default();
-        let hit = self
-            .root
-            .as_ref()
-            .and_then(|root| pipeline::hit_test_scrolled(root, x, page_y, &offsets));
-        let node = hit.map(|hit| hit.node);
-        let link = hit
-            .and_then(|hit| {
-                self.page
-                    .as_ref()
-                    .and_then(|page| pipeline::link_target(page, hit.node))
-            })
-            .and_then(|href| lavacat_network::resolve(self.history.current(), &href).ok());
-        // mousedown 先派发后默认：默认动作 = 开始选择手势（含地址栏失焦，
-        // 同浏览器 preventDefault mousedown 阻止焦点转移）。取消则手势不开始。
-        if !self.dispatch_page_mouse(node, "mousedown", x, y, 1) {
-            return;
-        }
-        // 页面点击让地址栏失焦：之后 Ctrl+A / Ctrl+C 作用于页面。
-        self.bar.blur();
-        let position = self.text_map.as_ref().and_then(|map| map.hit(x, page_y));
-        let now = Instant::now();
-        let double_click = self.last_click.is_some_and(|(time, last_x, last_y)| {
-            now.duration_since(time) <= DOUBLE_CLICK
-                && (x - last_x).abs() <= selection::CLICK_SLOP
-                && (y - last_y).abs() <= selection::CLICK_SLOP
-        });
-        self.last_click = Some((now, x, y));
-        match position {
-            Some(position) => {
-                if double_click
-                    && let Some((from, to)) = self
-                        .text_map
-                        .as_ref()
-                        .and_then(|map| map.word_range(position))
-                {
-                    self.selection.select(from, to);
-                } else {
-                    self.selection.begin(position, self.shift_down);
-                }
-            }
-            None => self.selection.clear(),
-        }
-        self.press = Some(Press { x, y, link, node });
-        if let Some(window) = &self.window {
-            window.request_redraw();
+        if self.frame.is_some() {
+            self.pressed = true;
+            self.tasks
+                .push(Input::Pointer(PointerPhase::Down, self.pointer()));
         }
     }
-
-    /// 导航：入历史栈并加载。
-    ///
-    /// 地址栏输入与页面链接共用入口。地址栏输入在这里做 URL 规范化：无
-    /// scheme 补 `http://`（HTTP-first，决策见
-    /// `docs/decisions/2026-10-31-addressbar-url.md` 与
-    /// [`crate::resources::normalize_address_bar_input`]）；链接 href 已由
-    /// `resolve` 按文档 base 绝对化，规范化对其无操作。历史栈存规范化后
-    /// 的 URL：后退/前进重放的即实际导航目标。
     fn navigate(&mut self, url: &str) {
         let url = crate::resources::normalize_address_bar_input(url);
-        self.history.push(url.clone());
+        self.tab.history.push(url.clone());
         self.sync_history_flags();
         self.load(&url);
     }
 
     /// 后退/前进（历史栈搬运后按目标 URL 加载，不再入栈）。
     fn go_back(&mut self) {
-        if let Some(url) = self.history.go_back() {
+        if let Some(url) = self.tab.history.go_back() {
             self.sync_history_flags();
             self.load(&url);
         }
     }
 
     fn go_forward(&mut self) {
-        if let Some(url) = self.history.go_forward() {
+        if let Some(url) = self.tab.history.go_forward() {
             self.sync_history_flags();
             self.load(&url);
         }
@@ -664,259 +508,24 @@ impl BrowserApp {
 
     /// 刷新：重载当前条目，不产生新历史。
     fn reload(&mut self) {
-        let url = self.history.current().to_owned();
+        let url = self.tab.history.current().to_owned();
         self.load(&url);
     }
 
     /// 把历史栈可用性同步到工具带按钮。
     fn sync_history_flags(&mut self) {
         self.bar
-            .set_history(self.history.can_back(), self.history.can_forward());
+            .set_history(self.tab.history.can_back(), self.tab.history.can_forward());
     }
 
-    /// 加载：更新地址栏并后台抓取（不改历史栈）。
-    fn load(&mut self, url: &str) {
-        // 导航丢弃旧页面的选区与按下手势（新页面的节点 id 从 arena 重新分配）。
-        self.selection.clear();
-        self.press = None;
-        self.text_map = None;
-        self.last_click = None;
-        self.bar.set_url(url.to_owned());
-        self.bar.set_loading(true);
-
-        // 内部 scheme（about:blank 等）不经网络，直接生成本地空白页。
-        // 其余 URL（含补全 scheme 后仍非法的输入）交给抓取路径：协议白名单
-        // 判 InvalidUrl → 错误页给出反馈，不再静默白屏。
-        if url.starts_with("about:") {
-            self.bar.set_loading(false);
-            self.show_blank();
-            if let Some(window) = &self.window {
-                window.set_title("LavaCat");
-                window.request_redraw();
-            }
-            return;
-        }
-
-        let Some(fetcher) = self.fetcher.clone() else {
-            return;
-        };
-        let Some(proxy) = Some(self.proxy.clone()) else {
-            return;
-        };
-        let target = url.to_owned();
-        std::thread::Builder::new()
-            .name("lavacat-fetch".to_owned())
-            .spawn(move || {
-                // 全部抓取在后台线程完成：文档抓取 → 解码 → 规划解析 →
-                // 子资源并发抓取与解码（resources::fetch_document 同步编排），
-                // 产出全 Send 数据面（K1 起 Document 含监听器注册表 !Send，
-                // 只能在主线程构建——主线程按同一 HTML 重建正式文档）。
-                // 错误串收敛为「错误类别 + 状态码」（见 fetch_document）。
-                let result = crate::resources::fetch_document(fetcher.as_ref(), &target);
-                let base_url = match &result {
-                    Ok(fetched) => fetched.base_url.clone(),
-                    Err(_) => target.clone(),
-                };
-                let _ =
-                    proxy.send_event(BackgroundEvent::PageLoaded(Box::new(PageLoadedPayload {
-                        url: target,
-                        base_url,
-                        result,
-                    })));
-            })
-            .expect("spawn fetch thread");
-    }
-
-    /// 抓取完成：重建页面与显示列表，并派发生命周期事件。
-    fn page_loaded(&mut self, payload: PageLoadedPayload) {
-        self.bar.set_loading(false);
-        // 新页先清旧图标（K13 T2）：新页 favicon 若无 / 未就绪，不残留
-        // 上一页图标；就绪后经 FaviconReady 再上槽。
-        self.bar.set_favicon(None);
-        // 生命周期门控：后台编排同步完成（解析 + settle）后事件才到达；
-        // 错误页在主线程本地合成解析——两条路径的 DOMContentLoaded 与 load
-        // 门控均已满足，经 EventLoop post_task 按 FIFO 顺序派发。
-        let pending = pipeline::PendingLifecycle {
-            dom_content_loaded: true,
-            load: true,
-        };
-        // 新页面 = 新脚本会话（旧页引擎与监听器整体丢弃，K5 T3）。
-        self.script = None;
-        match payload.result {
-            Ok(fetched) => {
-                // 正式文档在主线程构建（Document 含监听器注册表 !Send）：
-                // 按同一 HTML 重建，并装配后台线程抓取的子资源数据面。
-                // 查表 base 与后台抓取一致：响应最终 URL（重定向落点）。
-                let document = Rc::new(RefCell::new(lavacat_html::parse_document(
-                    &fetched.data.html,
-                    lavacat_html::ParseOptions::default(),
-                )));
-                let resources = crate::resources::assemble_page_data(
-                    &document.borrow(),
-                    &payload.base_url,
-                    &fetched.data,
-                );
-                // 解析完成点单处钩子（K5 T3）：inline + 外链 script 清单。
-                let scripts = crate::resources::collect_script_resources(&document.borrow());
-                // @font-face 字体源收集与后台抓取（K4 T3）：不在 load 门控
-                // 内，首帧先用系统字体渲染；字节就绪注册后经 FontsReady
-                // 触发恰好一轮重排（font-display swap 简化）。
-                self.spawn_font_fetch(&resources.stylesheets, &payload.base_url);
-                // 脚本编排（K5 T3）：引擎装配 + inline/src（defer 档）按文档序
-                // 同步执行 + 泵一轮，都在级联/首轮布局之前——脚本改动直接被
-                // 首轮消费；DCL 在脚本执行完后才派发（K1 语义）。
-                let base_url = payload.base_url.clone();
-                let resolve = move |src: &str| lavacat_network::resolve(&base_url, src).ok();
-                match crate::script::install_and_run(
-                    &document,
-                    &scripts,
-                    &fetched.data.scripts,
-                    &resolve,
-                    &resources.stylesheets,
-                    |index, error| eprintln!("script#{index} error: {error}"),
-                ) {
-                    Ok(session) => self.script = session,
-                    Err(error) => eprintln!("script runtime unavailable: {error}"),
-                }
-                let page = pipeline::build_page(document, resources.stylesheets, resources.images);
-                let title = pipeline::document_title(&page.document.borrow());
-                // favicon URL 解析（K13 T2）：主线程 DOM 遍历，page 移交
-                // set_page 前完成；缓存命中直接上槽，未命中起后台抓取线程。
-                self.page_base = payload.base_url.clone();
-                let favicon_url = crate::resources::collect_favicon_url(
-                    &page.document.borrow(),
-                    &payload.base_url,
-                );
-                self.set_page(page, true);
-                // 302 落点（WHATWG 会话历史）：条目与地址栏改为最终 URL——
-                // 页内相对链接的解析基准（history.current()）随之落在落点，
-                // 而非重定向前的请求 URL；无重定向时 base_url == url，不变。
-                if payload.base_url != payload.url {
-                    self.history.replace_current(payload.base_url.clone());
-                }
-                // favicon 编排（K13 T2）：URL 已在移交前解析；缓存命中直接
-                // 上槽，未命中才起后台抓取线程，就绪后经 FaviconReady 回
-                // 主线程入缓存并上图标槽（当前页 base 已记录，供跨页门控）。
-                if let Some(url) = favicon_url {
-                    if let Some(image) = self.favicons.cached(&url) {
-                        self.bar.set_favicon(Some(image));
-                    } else if let Some(fetcher) = self.fetcher.clone() {
-                        let proxy = self.proxy.clone();
-                        let page_base = payload.base_url.clone();
-                        std::thread::Builder::new()
-                            .name("lavacat-favicon".to_owned())
-                            .spawn(move || {
-                                let image = crate::resources::fetch_favicon(fetcher.as_ref(), &url);
-                                let _ = proxy.send_event(BackgroundEvent::FaviconReady(Box::new(
-                                    FaviconReadyPayload {
-                                        page_base,
-                                        url,
-                                        image,
-                                    },
-                                )));
-                            })
-                            .expect("spawn favicon fetch thread");
-                    }
-                }
-                self.bar.set_url(payload.base_url);
-                if let Some(window) = &self.window {
-                    match title {
-                        Some(title) => window.set_title(&format!("{title} - LavaCat")),
-                        None => window.set_title("LavaCat"),
-                    }
-                }
-            }
-            Err(error) => {
-                eprintln!("load {} failed: {error}", payload.url);
-                // 失败也要出错误页：只打日志会让画面停在上一帧或空白，
-                // 用户看不到任何反馈。
-                let html = error_page_html(&payload.url, &error);
-                self.set_page(pipeline::load_page(&html, ""), true);
-                // 错误页无 favicon：清图标槽并置空跨页门控基准。
-                self.bar.set_favicon(None);
-                self.page_base.clear();
-                if let Some(window) = &self.window {
-                    window.set_title("加载失败 - LavaCat");
-                }
-            }
-        }
-        // 生命周期派发经 EventLoop post_task（DOMContentLoaded → load，FIFO）
-        self.dispatch_page_lifecycle(pending);
-    }
-
-    /// 收集 @font-face 源并在后台线程抓取字体字节（K4 T3）。
-    ///
-    /// 无待抓取源（无 @font-face / 全部会话已注册 / woff2 提示跳过）时
-    /// 不起线程：已注册字体的重复导航零抓取、零重排。
-    fn spawn_font_fetch(&mut self, stylesheets: &[lavacat_css::Stylesheet], base_url: &str) {
-        let requests = self.fonts.collect(stylesheets, base_url);
-        if requests.is_empty() {
-            return;
-        }
-        let Some(fetcher) = self.fetcher.clone() else {
-            return;
-        };
-        let proxy = self.proxy.clone();
-        let base_url = base_url.to_owned();
-        std::thread::Builder::new()
-            .name("lavacat-fonts".to_owned())
-            .spawn(move || {
-                // 抓取降级语义与主文档子资源一致（404 / 超预算 / 传输错误
-                // 缺席）；全空则无事可做，不回送事件。
-                let fonts = crate::resources::fetch_fonts(fetcher.as_ref(), &requests);
-                if fonts.is_empty() {
-                    return;
-                }
-                let _ =
-                    proxy.send_event(BackgroundEvent::FontsReady(Box::new(FontsReadyPayload {
-                        base_url,
-                        fonts,
-                    })));
-            })
-            .expect("spawn font fetch thread");
-    }
-
-    /// 字体字节就绪：注册进会话注册表；有新注册时重级联 + 重排 + 重绘
-    /// **恰好一轮**（K4 T3）。已接线的整形器自动命中注册字体（lavacat-text
-    /// T2）；chunk 分析缓存随新片段树重建，场景缓存随代次推进失效。载荷
-    /// 属于已离开的页面时只入库（会话缓存跨页有效），不重排。
-    fn fonts_ready(&mut self, payload: FontsReadyPayload) {
-        let registration = self.fonts.register(payload.fonts);
-        if registration.rejected > 0 {
-            eprintln!(
-                "font registration rejected {} source(s); fallback to system fonts",
-                registration.rejected
-            );
-        }
-        if registration.registered > 0 && payload.base_url == self.history.current() {
-            self.relayout();
-            if let Some(window) = &self.window {
-                window.request_redraw();
-            }
-        }
-    }
-
-    /// 一帧：合成显示列表并发给渲染线程（异步，不等待）。
-    ///
-    /// 巨页帧的光栅可达数十秒：主线程若阻塞等待会进入系统「无响应」状态，
-    /// winit 0.30 把 WM_PAINT 直接映射为 RedrawRequested，配合系统的区域
-    /// 失效就形成重绘风暴——因此光栅在渲染线程执行，完成后经
-    /// [`BackgroundEvent::FrameReady`] 唤醒上屏。在途期间的请求只置
-    /// `frame_dirty`，出结果补一帧取最新状态（帧合流）。
     fn redraw(&mut self) {
-        if self.window.is_none() {
-            return;
-        }
-        // 在途合流：不叠加作业，出结果后补一帧
         if self.render_in_flight {
             self.frame_dirty = true;
             return;
         }
-        // M6 合帧：折叠的 resize 在这里执行一次重排（每帧至多一次）
-        if self.resize_coalescer.take() && self.page.is_some() {
-            self.relayout();
-        }
-        let window = self.window.as_ref().expect("window checked");
+        let Some(window) = &self.window else {
+            return;
+        };
         let size = window.inner_size();
         let viewport = Size {
             width: size.width,
@@ -936,57 +545,21 @@ impl BrowserApp {
             bar_height: BAR_HEIGHT,
         };
         let scrollbar_hot = self.scrollbar.is_hovered() || self.scrollbar.is_dragging();
-        let thumb = geometry.thumb(self.scroll_y);
+        let thumb = geometry.thumb(self.tab.scroll);
         let track = geometry.track();
 
-        // 页面坐标系场景缓存（M6）：滚动只平移 origin，不重建显示列表；
-        // 高亮集合变化（选区）由键失配自然失效重建
-        let highlights = match &self.text_map {
-            Some(map) if !self.selection.is_empty() => self.selection.rects(map),
-            _ => Vec::new(),
-        };
-        // 画布底色：CSS 2.2 §14.2 html/body 背景传播到画布——html 携带背景
-        // 用 html，否则 body，都无回落白；视口坐标系，不随滚动平移。画布
-        // 必须不透明：透明像素直接 blit 给 surface（alpha_mode Auto）在部分
-        // 后端表现为黑屏/花屏。被传播元素的自身背景由 emit 抑制（搬移语义）。
-        let mut page_frame = None;
-        let mut scene = match (&self.page, &self.root) {
-            (Some(page), Some(root)) => {
-                let page_scene = self.scene_cache.scene_for(
-                    self.page_generation,
-                    page,
-                    root,
+        let mut scene = Scene::default();
+        if self.frame.is_none() {
+            scene.commands.push(lavacat_paint::Command::FillRect {
+                rect: lavacat_paint::Rect {
+                    x: 0.0,
+                    y: 0.0,
                     width,
-                    &highlights,
-                );
-                let page_layer = page_scene.clone();
-                page_frame = Some(PageFrame {
-                    page: page_layer,
-                    generation: self.scene_cache.emits() as u64,
-                    origin_y: BAR_HEIGHT - self.scroll_y,
-                    background: Scene {
-                        commands: pipeline::canvas_background_commands(page, width, height),
-                        ..Scene::default()
-                    },
-                    overlay: Scene::default(),
-                });
-                Scene::default()
-            }
-            _ => {
-                // 无页面（启动空窗）：无从传播，固定白底。
-                let mut scene = Scene::default();
-                scene.commands.push(lavacat_paint::Command::FillRect {
-                    rect: lavacat_paint::Rect {
-                        x: 0.0,
-                        y: 0.0,
-                        width,
-                        height,
-                    },
-                    color: lavacat_paint::Color::opaque(0xff, 0xff, 0xff),
-                });
-                scene
-            }
-        };
+                    height,
+                },
+                color: lavacat_paint::Color::opaque(0xff, 0xff, 0xff),
+            });
+        }
         // 容器滚动条（K6）：每个可滚容器在其 padding box 右缘画轨道 +
         // thumb（先于视口滚动条绘制——视口条压最上层，与命中次序一致）。
         // 悬停/拖拽加深与视口条同款配色。
@@ -1047,6 +620,12 @@ impl BrowserApp {
         }
         self.bar.draw(&self.shaper, &mut scene, width);
 
+        if self.panel || self.failure.is_some() {
+            self.draw_panel(&mut scene, width, height);
+        }
+        if let Some(prompt) = self.credentials.prompt() {
+            prompt.draw(&self.shaper, &mut scene, width, height);
+        }
         let Some(gpu) = &mut self.gpu else {
             return;
         };
@@ -1057,10 +636,19 @@ impl BrowserApp {
             return;
         };
         self.render_in_flight = true;
-        let failed = if let Some(mut frame) = page_frame {
-            frame.overlay = scene;
+
+        self.render_epoch = self.epoch;
+        let failed = if let Some(layout) = &self.frame {
+            let frame = SharedFrame {
+                layout: layout.clone(),
+                generation: self.page_generation,
+                origin_y: BAR_HEIGHT - self.tab.scroll,
+                viewport_y: BAR_HEIGHT,
+                video: self.media.pictures(),
+                overlay: scene,
+            };
             renderer
-                .request_page(frame, viewport, reply.clone())
+                .request_shared(frame, viewport, reply.clone())
                 .is_err()
         } else {
             renderer.request(scene, viewport, reply.clone()).is_err()
@@ -1085,10 +673,16 @@ impl BrowserApp {
         while let Ok(result) = results.try_recv() {
             latest = Some(result);
         }
-        self.render_in_flight = false;
         let Some(result) = latest else {
             return;
         };
+
+        self.render_in_flight = false;
+        if self.render_epoch != self.epoch {
+            self.frame_dirty = false;
+            self.repaint();
+            return;
+        }
         let Some(window) = &self.window else {
             return;
         };
@@ -1130,27 +724,19 @@ impl ApplicationHandler<BackgroundEvent> for BrowserApp {
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: BackgroundEvent) {
-        match event {
-            BackgroundEvent::PageLoaded(payload) => self.page_loaded(*payload),
-            // 字体字节就绪：注册 + 恰一轮重排（K4 T3）
-            BackgroundEvent::FontsReady(payload) => self.fonts_ready(*payload),
-            // favicon 就绪（K13 T2）：跨页门控通过才入会话缓存并上图标槽。
-            BackgroundEvent::FaviconReady(payload) => {
-                if payload.page_base == self.page_base {
-                    if let Some(image) = payload.image {
-                        self.favicons.store(&payload.url, Arc::clone(&image));
-                        self.bar.set_favicon(Some(image));
-                    }
-                    if let Some(window) = &self.window {
-                        window.request_redraw();
-                    }
-                }
-            }
-            // 渲染线程完成：上屏最新一帧，按需补排帧
-            BackgroundEvent::FrameReady => self.present_finished_frames(),
-        }
+        self.receive(event);
     }
 
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let next = self.drive(Instant::now());
+        event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+
+    fn memory_warning(&mut self, _event_loop: &ActiveEventLoop) {
+        if self.pending.is_none() && self.activating.is_none() && !self.inactive.is_empty() {
+            self.pending = Some(Action::ReleaseBackground);
+        }
+    }
     fn window_event(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -1168,18 +754,32 @@ impl ApplicationHandler<BackgroundEvent> for BrowserApp {
                 if let Some(gpu) = &mut self.gpu {
                     gpu.resize(size.width, size.height);
                 }
-                // M6 合帧：只置脏 + 请求重绘，重级联/重排合并到下一次
-                // RedrawRequested 执行一次（拖动边缘连发事件时管线每帧
-                // 至多跑一遍）
-                self.resize_coalescer.on_resized();
-                if let Some(window) = &self.window {
-                    window.request_redraw();
+
+                if self.frame.is_some() {
+                    self.tasks.push(Input::Resize(self.viewport()));
                 }
+                self.repaint();
             }
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                let state = modifiers.state();
+                self.modifiers = Modifiers {
+                    ctrl: state.control_key(),
+                    shift: state.shift_key(),
+                    alt: state.alt_key(),
+                    meta: state.super_key(),
+                };
+            }
+            WindowEvent::Focused(false) => {
+                self.modifiers = Modifiers::default();
+                self.cancel_gesture();
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x as f32, position.y as f32);
+                if self.credentials.prompt().is_some() || self.activating.is_some() {
+                    return;
+                }
                 // 拖拽中：thumb 跟随光标移动
                 if self.scrollbar.is_dragging()
                     && let Some(geometry) = self.geometry()
@@ -1214,21 +814,14 @@ impl ApplicationHandler<BackgroundEvent> for BrowserApp {
                         self.container_drag = None;
                     }
                 }
-                // 拖拽选择：光标离开行盒时按最近文本吸附（拖到页尾仍扩展）。
-                if self.selection.is_dragging()
+
+                if self.frame.is_some()
                     && self.cursor.1 > BAR_HEIGHT
-                    && let Some(map) = &self.text_map
+                    && self.container_drag.is_none()
+                    && !self.scrollbar.is_dragging()
                 {
-                    let page_y = self.cursor.1 - BAR_HEIGHT + self.scroll_y;
-                    if let Some(position) = map
-                        .hit(self.cursor.0, page_y)
-                        .or_else(|| map.nearest(self.cursor.0, page_y))
-                    {
-                        self.selection.extend_to(position);
-                        if let Some(window) = &self.window {
-                            window.request_redraw();
-                        }
-                    }
+                    self.tasks
+                        .push(Input::Pointer(PointerPhase::Move, self.pointer()));
                 }
                 // 容器滚动条悬停（K6）：配色反馈，变化时重绘一帧；拖拽期间
                 // 光标被捕获，不更新（与视口滚动条悬停语义一致）
@@ -1245,7 +838,7 @@ impl ApplicationHandler<BackgroundEvent> for BrowserApp {
                 if let Some(geometry) = self.geometry()
                     && self.scrollbar.on_hover(
                         &geometry,
-                        self.scroll_y,
+                        self.tab.scroll,
                         self.cursor.0,
                         self.cursor.1,
                     )
@@ -1255,25 +848,24 @@ impl ApplicationHandler<BackgroundEvent> for BrowserApp {
                 }
                 self.update_cursor_icon();
             }
-            WindowEvent::MouseWheel { delta, .. } => {
-                // 滚轮先派发后默认：WheelEvent（正值 deltaY = 页面向下滚，
-                // 与 winit 相反号）未取消才滚动，滚动量换算沿用现语义。
-                let (mode, amount, wheel_delta) = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => (
-                        DeltaMode::Line,
-                        y * WHEEL_LINE_PX,
-                        (-f64::from(x), -f64::from(y)),
-                    ),
-                    MouseScrollDelta::PixelDelta(position) => (
-                        DeltaMode::Pixel,
-                        position.y as f32,
-                        (-position.x, -position.y),
-                    ),
+
+            _ if self.activating.is_some() => {}
+            _ if self.credentials.prompt().is_some() => self.modal_input(event),
+            WindowEvent::MouseWheel { delta, .. }
+                if self.frame.is_some() && self.cursor.1 > BAR_HEIGHT =>
+            {
+                let (delta, lines, pixels) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => {
+                        ([-f64::from(x), -f64::from(y)], true, -y * WHEEL_LINE_PX)
+                    }
+                    MouseScrollDelta::PixelDelta(p) => ([-p.x, -p.y], false, -p.y as f32),
                 };
-                if self.dispatch_page_wheel(wheel_delta, mode) {
-                    // K6：默认滚动由内向外链式消费（容器→祖先→视口）
-                    self.wheel_scroll(-amount);
-                }
+                self.tasks.push(Input::Wheel {
+                    at: self.pointer(),
+                    delta,
+                    lines,
+                    pixels,
+                });
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
@@ -1305,194 +897,20 @@ impl ApplicationHandler<BackgroundEvent> for BrowserApp {
             } => {
                 self.scrollbar.on_release();
                 self.container_drag = None;
-                if let Some(press) = self.press.take() {
-                    let dragged = !selection::is_click((press.x, press.y), self.cursor);
-                    // mouseup 先派发后默认；selection.finish 与滚动条
-                    // on_release 一样是 chrome 侧手势状态卫生（无论取消都
-                    // 执行，避免状态机卡在拖拽态）。
-                    let _ = self.dispatch_page_mouse(press.node, "mouseup", press.x, press.y, 0);
-                    self.selection.finish();
-                    // 释放且未拖动才算点击：click 仅此时派发（现语义），
-                    // 默认动作 = 链接导航，被取消则跳过（先派发后默认）。
-                    if !dragged
-                        && self.dispatch_page_mouse(press.node, "click", press.x, press.y, 0)
-                        && let Some(url) = press.link
-                    {
-                        self.navigate(&url);
-                    }
+
+                if std::mem::take(&mut self.pressed) {
+                    self.tasks
+                        .push(Input::Pointer(PointerPhase::Up, self.pointer()));
                 }
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
+                self.repaint();
             }
-            WindowEvent::ModifiersChanged(modifiers) => {
-                let state = modifiers.state();
-                self.alt_down = state.alt_key();
-                self.ctrl_down = state.control_key();
-                self.shift_down = state.shift_key();
-            }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                let modifiers = self.modifiers();
-                let key = ui_key(&event.logical_key);
-                // 浏览器级快捷键优先于一切（Alt+方向键、Ctrl+L/R/A、F5、Esc）。
-                // 「先派发后默认」：地址栏聚焦时键属 chrome UI（不进页面），
-                // 直接执行；未聚焦时先派发可取消 keydown，未取消才执行。
-                if let Some(key) = key
-                    && let Some(shortcut) = ui::shortcut(key, modifiers)
-                {
-                    let allowed = if self.bar.is_focused() {
-                        true
-                    } else {
-                        let (key_name, code) = events::dom_key_names(key);
-                        self.dispatch_page_key(&key_name, &code, event.repeat)
-                    };
-                    if allowed {
-                        self.apply_shortcut(shortcut);
-                    }
-                    return;
-                }
-                if self.bar.is_focused() {
-                    // 地址栏聚焦：方向键/Home/End 作用于光标（Shift 扩选）
-                    // —— chrome UI 键，不派发到页面
-                    if let Some(direction) = key.and_then(caret_direction) {
-                        let _ = self.bar.handle(UiEvent::MoveCaret {
-                            direction,
-                            extend: modifiers.shift,
-                        });
-                    }
-                } else {
-                    // 未聚焦：翻页/滚动键作用于页面——先派发后默认
-                    let page_step = self
-                        .geometry()
-                        .map_or(0.0, |geometry| geometry.page_step() * 0.9);
-                    match event.logical_key {
-                        Key::Named(NamedKey::PageDown) => {
-                            self.dispatch_key_scroll("PageDown", page_step);
-                        }
-                        Key::Named(NamedKey::PageUp) => {
-                            self.dispatch_key_scroll("PageUp", -page_step);
-                        }
-                        Key::Named(NamedKey::ArrowDown) => {
-                            self.dispatch_key_scroll("ArrowDown", WHEEL_LINE_PX);
-                        }
-                        Key::Named(NamedKey::ArrowUp) => {
-                            self.dispatch_key_scroll("ArrowUp", -WHEEL_LINE_PX);
-                        }
-                        Key::Named(NamedKey::Home) => {
-                            let delta = -self.scroll_y;
-                            self.dispatch_key_scroll("Home", delta);
-                        }
-                        Key::Named(NamedKey::End) => {
-                            if let Some(geometry) = self.geometry() {
-                                let delta = geometry.max_scroll() - self.scroll_y;
-                                self.dispatch_key_scroll("End", delta);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                if let Some(text) = &event.text {
-                    for character in text.chars() {
-                        let _ = self.bar.handle(UiEvent::Character(character));
-                    }
-                }
-                match event.logical_key {
-                    Key::Named(NamedKey::Backspace) => {
-                        let _ = self.bar.handle(UiEvent::Backspace);
-                    }
-                    Key::Named(NamedKey::Delete) => {
-                        let _ = self.bar.handle(UiEvent::Delete);
-                    }
-                    Key::Named(NamedKey::Enter) => {
-                        let action = self.bar.handle(UiEvent::Submit);
-                        if let Some(url) = action.navigate {
-                            self.navigate(&url);
-                        }
-                    }
-                    _ => {}
-                }
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
-            }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } => self.key(event_loop, event),
             _ => {}
         }
-    }
-}
-
-/// 执行浏览器级快捷键命令。
-impl BrowserApp {
-    fn apply_shortcut(&mut self, shortcut: ui::Shortcut) {
-        match shortcut {
-            ui::Shortcut::Back => self.go_back(),
-            ui::Shortcut::Forward => self.go_forward(),
-            ui::Shortcut::Reload => self.reload(),
-            ui::Shortcut::FocusAddressBar => {
-                let _ = self.bar.handle(UiEvent::FocusAndSelect);
-            }
-            ui::Shortcut::SelectAll => {
-                if self.bar.is_focused() {
-                    let _ = self.bar.handle(UiEvent::SelectAll);
-                } else if let Some((from, to)) = self.text_map.as_ref().and_then(TextMap::all) {
-                    self.selection.select(from, to);
-                }
-            }
-            ui::Shortcut::Copy => {
-                // 地址栏聚焦时不处理（地址栏复制不在本轮范围）。
-                if !self.bar.is_focused()
-                    && let Some(map) = &self.text_map
-                {
-                    let text = self.selection.text(map);
-                    if !text.is_empty()
-                        && let Err(error) = selection::write_clipboard(&text)
-                    {
-                        eprintln!("clipboard write failed: {error}");
-                    }
-                }
-            }
-            ui::Shortcut::Escape => {
-                // 与 Chrome 一致：Esc 丢弃未提交的编辑并失焦
-                self.bar.blur();
-                self.bar.set_url(self.history.current().to_owned());
-            }
-        }
-        if let Some(window) = &self.window {
-            window.request_redraw();
-        }
-    }
-}
-
-/// winit 逻辑键 → UI 抽象键（仅本层关心的键）。
-fn ui_key(key: &Key) -> Option<ui::Key> {
-    match key {
-        Key::Named(NamedKey::ArrowLeft) => Some(ui::Key::Left),
-        Key::Named(NamedKey::ArrowRight) => Some(ui::Key::Right),
-        Key::Named(NamedKey::Home) => Some(ui::Key::Home),
-        Key::Named(NamedKey::End) => Some(ui::Key::End),
-        Key::Named(NamedKey::F5) => Some(ui::Key::F5),
-        Key::Named(NamedKey::Escape) => Some(ui::Key::Escape),
-        Key::Character(text) => text.chars().next().map(ui::Key::Character),
-        _ => None,
-    }
-}
-
-/// UI 抽象键 → 光标移动方向（非方向键返回 `None`）。
-fn caret_direction(key: ui::Key) -> Option<CaretDirection> {
-    match key {
-        ui::Key::Left => Some(CaretDirection::Left),
-        ui::Key::Right => Some(CaretDirection::Right),
-        ui::Key::Home => Some(CaretDirection::Home),
-        ui::Key::End => Some(CaretDirection::End),
-        _ => None,
-    }
-}
-
-/// 悬停语义 → 系统光标形状。
-fn cursor_icon(kind: HoverKind) -> CursorIcon {
-    match kind {
-        HoverKind::Default => CursorIcon::Default,
-        HoverKind::Text => CursorIcon::Text,
-        HoverKind::Pointer => CursorIcon::Pointer,
     }
 }
 

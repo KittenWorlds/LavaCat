@@ -601,17 +601,14 @@ fn flush_run<'a>(
     }
 }
 
-/// `node` 若为块级替换元素（HTML 命名空间的 `<img>`），返回其 definite 尺寸。
+/// `node` 若为块级替换元素（HTML 图片或视频），返回其 definite 尺寸。
 ///
 /// 尺寸解析与 `inline::image_box_size` 同源（`width`/`height` 属性 → 自然尺寸 →
 /// 默认对象尺寸 300×150），保证建树与行内 `<img>` 行为一致。
 fn replaced_leaf_size(ctx: &Context<'_>, node: NodeId) -> Option<(f32, f32)> {
-    let is_img = matches!(
-        ctx.document.node(node),
-        Some(NodeKind::Element(data))
-            if data.namespace == lavacat_dom::Namespace::Html && data.name == "img"
-    );
-    is_img.then(|| crate::inline::image_box_size(ctx.document, node, ctx.image_sizes))
+    crate::inline::is_image_node(ctx.document, node).then(|| {
+        crate::inline::image_box_size(ctx.document, node, ctx.image_sizes, &root_style(ctx, node))
+    })
 }
 
 #[cfg(test)]

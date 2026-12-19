@@ -341,6 +341,63 @@ pub struct Scene {
 }
 
 impl Scene {
+    /// CSS Overflow §2.2. A missing bound retains the command in every tile.
+    /// Compute exact outline-based bounds once per immutable display-list revision.
+    /// Clip stack commands are always retained, preserving every nesting transition.
+    pub fn vertical_bounds(&self) -> Vec<Option<(f32, f32)>> {
+        let mut glyph_bounds = std::collections::HashMap::new();
+        self.commands
+            .iter()
+            .map(|command| {
+                let (min, max) = match command {
+                    Command::PushClip { .. } | Command::PopClip => return None,
+                    Command::DrawText {
+                        glyphs,
+                        baseline,
+                        fonts,
+                        size,
+                        ..
+                    } => {
+                        let mut min = f32::INFINITY;
+                        let mut max = f32::NEG_INFINITY;
+                        for glyph in glyphs {
+                            let Some(font) = fonts.get(glyph.font as usize) else {
+                                continue;
+                            };
+                            let key = (font.id(), font.index(), size.to_bits(), glyph.id);
+                            let bounds = match glyph_bounds.get(&key) {
+                                Some(bounds) => *bounds,
+                                None => {
+                                    let bounds = font.glyph_bounds(glyph.id, *size);
+                                    if glyph_bounds.len() < 65536 {
+                                        glyph_bounds.insert(key, bounds);
+                                    }
+                                    bounds
+                                }
+                            }?;
+                            min = min.min(baseline + glyph.y - bounds[3]);
+                            max = max.max(baseline + glyph.y - bounds[1]);
+                        }
+                        (min, max)
+                    }
+                    Command::StrokeRect { rect, width, .. } => (
+                        rect.y.min(rect.y + rect.height) - width.abs() / 2.0,
+                        rect.y.max(rect.y + rect.height) + width.abs() / 2.0,
+                    ),
+                    Command::FillRect { rect, .. }
+                    | Command::FillRoundedRect { rect, .. }
+                    | Command::StrokeRoundedRect { rect, .. }
+                    | Command::FillGradient { rect, .. }
+                    | Command::DrawImage { rect, .. } => (
+                        rect.y.min(rect.y + rect.height),
+                        rect.y.max(rect.y + rect.height),
+                    ),
+                };
+                (min.is_finite() && max.is_finite()).then_some((min, max))
+            })
+            .collect()
+    }
+
     /// 生成整体平移 `(dx, dy)` 后的场景副本（M6 滚动路径）。
     ///
     /// 页面坐标系场景滚动复用时，origin 平移在发送阶段施加：字形与图片
@@ -742,12 +799,22 @@ impl Rasterizer for VelloCpuRasterizer {
         let mut target = vello_cpu::Pixmap::new(width, height);
         context.render(&mut target, &mut resources);
 
-        // vello_cpu 输出预乘像素；facade 契约为非预乘，用上游自带转换
-        let data = target
-            .take_unpremultiplied()
+        // Compositing §5.1. Opaque pixels have identical straight and
+        // premultiplied channels. Avoid a float conversion for every pixel
+        // of an opaque video or canvas. Preserve backend rounding otherwise.
+        let data = if target
+            .data()
             .iter()
-            .flat_map(|pixel| [pixel.r, pixel.g, pixel.b, pixel.a])
-            .collect();
+            .all(|pixel| pixel.a == 255 || pixel.a == 0)
+        {
+            target.data_as_u8_slice().to_vec()
+        } else {
+            target
+                .take_unpremultiplied()
+                .into_iter()
+                .flat_map(|pixel| [pixel.r, pixel.g, pixel.b, pixel.a])
+                .collect()
+        };
         Ok(Pixmap { size, data })
     }
 }
@@ -783,26 +850,22 @@ fn draw_image(
         return;
     }
 
-    // vello 的 Pixmap 存预乘 RGBA8，facade 契约是非预乘，故逐像素转换。
-    // 每帧重建 Pixmap 是 CPU 光栅的固有成本（像素本就在内存里）。
+    // HTML §4.8.11 and Compositing §5.1. An opaque RGBA picture needs
+    // no premultiplication. In particular dividing by 256 would darken even
+    // alpha=255. Use round(channel * alpha / 255) for mixed transparency.
+    let pixels = &source.data[..expected];
     let mut pixmap = vello_cpu::Pixmap::new(width, height);
-    for y in 0..height {
-        for x in 0..width {
-            let index = (y as usize * width as usize + x as usize) * 4;
-            // 非预乘 → 预乘：各颜色通道乘 alpha。
-            // 用整数舍入（+128 >>8）与 vello 内部转换一致，避免浮点误差。
-            let alpha = u16::from(source.data[index + 3]);
-            let premultiply = |channel: u8| ((u16::from(channel) * alpha + 128) >> 8) as u8;
-            pixmap.set_pixel(
-                x,
-                y,
-                vello_cpu::color::PremulRgba8::from_u8_array([
-                    premultiply(source.data[index]),
-                    premultiply(source.data[index + 1]),
-                    premultiply(source.data[index + 2]),
-                    source.data[index + 3],
-                ]),
-            );
+    if pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
+        pixmap.data_as_u8_slice_mut().copy_from_slice(pixels);
+    } else {
+        for (dst, &[r, g, b, a]) in pixmap.data_mut().iter_mut().zip(pixels.as_chunks::<4>().0) {
+            let premultiply = |c: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
+            *dst = vello_cpu::color::PremulRgba8::from_u8_array([
+                premultiply(r),
+                premultiply(g),
+                premultiply(b),
+                a,
+            ]);
         }
     }
     // 注册进资源表拿句柄，再组装成 image paint
@@ -973,6 +1036,33 @@ mod tests {
             rect: rect(x, y, width, height),
             color,
         }
+    }
+
+    #[test]
+    fn opaque_video_luma_and_rgb_survive_one_to_one_sampling_exactly() {
+        let pixel = [255, 212, 195, 255];
+        let scene = Scene {
+            commands: vec![Command::DrawImage {
+                rect: Rect {
+                    x: 0.,
+                    y: 0.,
+                    width: 4.,
+                    height: 4.,
+                },
+                image: 0,
+            }],
+            images: vec![std::sync::Arc::new(Image::new(4, 4, pixel.repeat(16)))],
+        };
+        let output = VelloCpuRasterizer::new()
+            .rasterize(
+                &scene,
+                Size {
+                    width: 4,
+                    height: 4,
+                },
+            )
+            .unwrap();
+        assert_eq!(output.pixel(2, 2), Some(pixel));
     }
 
     #[test]

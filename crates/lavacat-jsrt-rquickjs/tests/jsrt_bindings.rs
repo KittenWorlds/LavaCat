@@ -242,7 +242,7 @@ fn add_and_dispatch_events_with_phases() {
         if (child.dispatchEvent({ type: "submit", bubbles: false, cancelable: true }) !== false) {
             throw new Error("preventDefault flips dispatch return");
         }
-        if (saw.bubbles !== false || saw.cancelable !== true || saw.defaultPrevented !== false) {
+        if (saw.bubbles !== false || saw.cancelable !== true || saw.defaultPrevented !== true) {
             throw new Error("event facade fields");
         }
     "#,

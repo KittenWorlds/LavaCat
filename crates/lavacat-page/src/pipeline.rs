@@ -65,6 +65,10 @@ pub struct Page {
     /// 已解码图片（`<img>` 节点 → RGBA 图像），构建 Scene 时进入图片池。
     /// 按 `Arc` 共享：构建/发送/光栅全程零像素拷贝（M1）。
     pub images: HashMap<NodeId, Arc<Image>>,
+    /// Intrinsic dimensions and poster visibility. Decoded pictures stay in
+    /// the browser process (HTML §§4.8.8, 4.8.11).
+    #[cfg(feature = "media")]
+    pub(crate) video: HashMap<NodeId, crate::media::VideoLayout>,
     /// 容器滚动偏移（K6）：滚动容器 NodeId → scrollTop（纵向 px，≥0）。
     /// 滚动与布局解耦：布局输出不含偏移，绘制期施加；重排后经
     /// [`clamp_scroll_offsets`] 保留并夹取（scrollTop 语义）。导航换页随
@@ -100,8 +104,17 @@ pub fn build_page(
         stylesheets,
         inline_style_cache,
         images,
+        #[cfg(feature = "media")]
+        video: HashMap::new(),
         scroll_offsets: HashMap::new(),
     }
+}
+
+/// Replace the author sheets in document order (CSS Cascade §6) before
+/// [`recascade`]. Preserve the page's scroll offsets, image handles and video
+/// metadata across dynamic changes to style elements.
+pub fn replace_stylesheets(page: &mut Page, stylesheets: Vec<Stylesheet>) {
+    page.stylesheets = stylesheets;
 }
 
 /// 按给定视口重新级联：视口单位（vw/vh/vmin/vmax）在 computed 阶段
@@ -188,6 +201,16 @@ pub fn layout_page(page: &Page, shaper: &dyn TextShaper, viewport_width: f32) ->
         .iter()
         .map(|(node, image)| (*node, (image.width as f32, image.height as f32)))
         .collect();
+    #[cfg(feature = "media")]
+    let image_sizes = {
+        let mut sizes = image_sizes;
+        sizes.extend(
+            page.video
+                .iter()
+                .map(|(&node, v)| (node, (v.width as f32, v.height as f32))),
+        );
+        sizes
+    };
     lavacat_layout::layout_document(
         &page.document.borrow(),
         shaper,
@@ -233,6 +256,16 @@ pub fn build_scene_at_with_highlights(
     origin_y: f32,
     highlights: &[LayoutRect],
 ) -> Scene {
+    scene_and_pool(page, root, origin_x, origin_y, highlights).0
+}
+
+pub(crate) fn scene_and_pool(
+    page: &Page,
+    root: &Fragment,
+    origin_x: f32,
+    origin_y: f32,
+    highlights: &[LayoutRect],
+) -> (Scene, HashMap<NodeId, usize>) {
     let mut scene = Scene::default();
     let mut pool: HashMap<NodeId, usize> = HashMap::new();
     // §14.2 传播源（html 优先、body 回落）：emit 内被传播的元素不再自绘
@@ -258,7 +291,7 @@ pub fn build_scene_at_with_highlights(
         &highlights,
         canvas_source,
     );
-    scene
+    (scene, pool)
 }
 
 /// 文本装饰带的经验度量（em 单位；无字体 underline 度量可用——T0 报告
@@ -866,7 +899,7 @@ fn is_image_node(document: &Document, node: NodeId) -> bool {
     matches!(
         document.node(node),
         Some(NodeKind::Element(data))
-            if data.namespace == Namespace::Html && data.name == "img"
+            if data.namespace == Namespace::Html && (data.name == "img" || (cfg!(feature="media") && data.name=="video"))
     )
 }
 
@@ -1092,6 +1125,10 @@ fn draw_image_at(
     scene: &mut Scene,
     pool: &mut HashMap<NodeId, usize>,
 ) {
+    #[cfg(feature = "media")]
+    if crate::media::draw_video(page, node, rect, scene, pool) {
+        return;
+    }
     // 未解码成功的图片没有像素（抓取失败降级）：矩形跳过，不影响其余内容
     let Some(source) = page.images.get(&node) else {
         return;

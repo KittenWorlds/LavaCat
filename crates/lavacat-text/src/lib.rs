@@ -129,6 +129,14 @@ pub struct ResolvedFont {
 
 #[cfg(feature = "font-resolution")]
 impl ResolvedFont {
+    /// Reuse the runner's resolved face without repeating CSS Fonts §5.2
+    /// matching. The id is local to the publishing process. Validate the
+    /// OpenType face with the same parser used for outline bounds.
+    pub fn from_snapshot(data: std::sync::Arc<[u8]>, index: u32, id: u64) -> Option<Self> {
+        skrifa::FontRef::from_index(&data, index).ok()?;
+        Some(Self { data, index, id })
+    }
+
     /// 字体文件字节（TTC 时为整个 collection）。
     #[must_use]
     pub fn data(&self) -> &std::sync::Arc<[u8]> {
@@ -846,6 +854,17 @@ impl TextShaper for ParleyTextShaper {
 #[cfg(all(test, feature = "shaping"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_font_checks_the_face_and_shares_its_backing_bytes() {
+        use std::sync::Arc;
+        let bytes: Arc<[u8]> = test_font("SpaceMono-Regular.ttf").into();
+        let font = ResolvedFont::from_snapshot(bytes.clone(), 0, 15).unwrap();
+        assert_eq!(font.id(), 15);
+        assert!(Arc::ptr_eq(font.data(), &bytes));
+        assert!(ResolvedFont::from_snapshot(bytes, 1, 15).is_none());
+        assert!(ResolvedFont::from_snapshot(Arc::from([0; 12]), 0, 0).is_none());
+    }
 
     #[test]
     fn colored_font_tables_disable_outline_only_culling_bounds() {

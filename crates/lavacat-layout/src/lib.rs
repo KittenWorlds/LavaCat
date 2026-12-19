@@ -27,7 +27,7 @@
 //! **Feature**：按布局能力一一对应——`block`（块级流，隐含 `inline` 与
 //! `taffy-map`：taffy 管线是块级流的唯一实现）、`inline`（行内断行）、
 //! `flex`（flex 容器 blockify 与 taffy Display::Flex 映射，含 wrap/shrink/对齐）、
-//! `replaced`（`<img>` 替换盒）、`taffy-map`（`ComputedStyle → taffy::Style` 映射层
+//! `replaced`（图片和视频替换盒）、`taffy-map`（`ComputedStyle → taffy::Style` 映射层
 //! 与盒树构建）、`grid`（grid-* 样式映射与 Display::Grid）、`absolute`（position
 //! 与 inset 映射）、`selection`（文本命中、选区矩形与复制文本重建）。`table`
 //! 为预留槽位，当前未实现故不在 default。`taffy`
@@ -162,7 +162,7 @@ pub(crate) struct Context<'a> {
 ///
 /// `styles` 是文档树序计算的 computed style（见 lavacat-css 的
 /// `compute_document_styles`）；缺失样式的元素按 initial 值处理。
-/// `image_sizes` 提供已解码图片的自然尺寸（`<img>` 节点 → 像素宽高）；
+/// `image_sizes` 提供图片或视频的自然尺寸（节点 → 经 SAR 校正的宽高）；
 /// 未收录的图片按 CSS Images §5.1 默认对象尺寸 300×150 处理。
 /// `viewport_width` 是根包含块的内容宽（CSS px）。
 ///

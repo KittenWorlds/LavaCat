@@ -1,0 +1,13 @@
+[package]
+name = "lavacat-jsrt-boa"
+version = "0.1.2"
+description = "Boa distribution adapter for the LavaCat page runtime"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+lavacat-dom = { path = "../lavacat-dom", version = "0.1.8", default-features = false, features = ["jsrt"] }
+boa_engine = { version = "0.20.0", default-features = false }
+boa_gc = "0.20.0"

@@ -25,10 +25,21 @@ fn read_with_limit(reader: impl Read, limit: usize) -> io::Result<Vec<u8>> {
 /// Perform a seek without allowing negative positions, overflow or past-EOF.
 /// FFmpeg's AVSEEK_SIZE is handled separately without changing this cursor.
 pub fn seek(cursor: &mut io::Cursor<Vec<u8>>, offset: i64, whence: i32) -> io::Result<u64> {
+    let target = position(
+        cursor.position(),
+        cursor.get_ref().len() as u64,
+        offset,
+        whence,
+    )?;
+    cursor.seek(SeekFrom::Start(target))
+}
+
+/// Checked AVIO absolute position for SEEK_SET/CUR/END.
+pub(crate) fn position(current: u64, length: u64, offset: i64, whence: i32) -> io::Result<u64> {
     let target = match whence {
         0 => i128::from(offset),
-        1 => i128::from(cursor.position()) + i128::from(offset),
-        2 => cursor.get_ref().len() as i128 + i128::from(offset),
+        1 => i128::from(current) + i128::from(offset),
+        2 => i128::from(length) + i128::from(offset),
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -36,13 +47,13 @@ pub fn seek(cursor: &mut io::Cursor<Vec<u8>>, offset: i64, whence: i32) -> io::R
             ));
         }
     };
-    if !(0..=cursor.get_ref().len() as i128).contains(&target) {
+    if !(0..=i128::from(length)).contains(&target) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "seek outside media body",
         ));
     }
-    cursor.seek(SeekFrom::Start(target as u64))
+    Ok(target as u64)
 }
 
 #[cfg(test)]

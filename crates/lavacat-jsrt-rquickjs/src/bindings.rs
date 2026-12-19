@@ -547,15 +547,17 @@ fn invoke_listener_outcome(
     invocation: &ListenerInvocation,
 ) -> JsResult<ListenerOutcome> {
     let invoke: Function = ctx.globals().get("__invoke_listener")?;
-    let result: Object = invoke.call((
-        i64::from(invocation.fn_index),
-        i64::from(invocation.phase),
-        invocation.type_.as_str(),
-        invocation.bubbles,
-        invocation.cancelable,
-        invocation.target_index as i64,
-        invocation.current_target_index as i64,
-    ))?;
+    let mut args = rquickjs::function::Args::new(ctx.clone(), 9);
+    args.push_arg(i64::from(invocation.fn_index))?;
+    args.push_arg(i64::from(invocation.phase))?;
+    args.push_arg(invocation.type_.as_str())?;
+    args.push_arg(invocation.bubbles)?;
+    args.push_arg(invocation.cancelable)?;
+    args.push_arg(invocation.target_index as i64)?;
+    args.push_arg(invocation.current_target_index as i64)?;
+    args.push_arg(invocation.input_json.as_deref())?;
+    args.push_arg(invocation.default_prevented)?;
+    let result: Object = invoke.call_arg(args)?;
     Ok(ListenerOutcome {
         error: result.get("error")?,
         stopped: result.get("stopped")?,

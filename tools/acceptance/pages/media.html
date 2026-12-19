@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>媒体播放 · LavaCat</title>
+<style>
+body { font-family:sans-serif; margin:32px; max-width:760px; color:#172941; background:#f5f7fa }
+h1 { font-size:25px; margin:0 0 12px }
+p { line-height:1.5; font-size:15px }
+video { display:block; width:480px; height:300px; background:black; margin-bottom:14px }
+.action { display:inline-block; padding:10px 14px; margin:0 6px 8px 0; background:#1f5389; color:white; border-radius:6px }
+.panel { padding:12px; margin:10px 0; background:#e7eff8; border-radius:6px }
+#events { font-family:monospace; overflow-wrap:anywhere }
+</style>
+<main>
+<h1>媒体播放</h1>
+<video id="clip" poster="/media/poster.png">
+  <source src="/media/unlisted.mp4" type="video/unknown">
+  <source src="/media/av.mp4" type="video/mp4">
+  <source src="/media/av.webm" type="video/webm">
+</video>
+<div>
+  <div id="play" class="action">播放</div>
+  <div id="pause" class="action">暂停</div>
+  <div id="seek" class="action">跳到 1 秒</div>
+  <div id="mute" class="action">切换静音</div>
+  <div id="volume" class="action">音量 25%</div>
+</div>
+<div>
+  <div id="mp4" class="action">MP4</div>
+  <div id="webm" class="action">WebM</div>
+  <div id="silent" class="action">非方形像素</div>
+  <div id="hd" class="action">720p</div>
+  <div id="bad" class="action">损坏样片</div>
+  <div id="ogg" class="action">播放 Ogg</div>
+</div>
+<audio id="tone" src="/media/tone.ogg"></audio>
+<p id="status" class="panel">读取元数据</p>
+<p id="result">正在测试有声自动播放策略</p>
+<p id="events"></p>
+<p>初始显示海报，有声自动播放应报 NotAllowedError。点击播放后画面保持比例，有声样片约 2 秒后结束。暂停时进度应停止，跳转后可继续播放。切换样片后请再次点播放。</p>
+<p>损坏样片应触发 error，切回 MP4 后可恢复。点击 Ogg 应只播放声音。查看 <a href="/stats">请求统计</a>，media.206 应增长。</p>
+</main>
+<script>
+var clip = document.getElementById("clip");
+var tone = document.getElementById("tone");
+var statusLine = document.getElementById("status");
+var result = document.getElementById("result");
+var events = document.getElementById("events");
+var log = [];
+function record(name) {
+  log.push(name);
+  events.textContent = log.slice(-12).join(" / ");
+}
+function watch(el, label) {
+  ["loadedmetadata","loadeddata","canplay","play","playing","pause","seeking","seeked",
+   "timeupdate","waiting","ended","error","volumechange"].forEach(function (name) {
+    el.addEventListener(name, function () {
+      record(label + name);
+      statusLine.textContent = label + name + "  " + el.currentTime.toFixed(2) + " / " +
+        el.duration.toFixed(2) + " s  " + (el.muted ? "静音" : Math.round(el.volume * 100) + "%") +
+        (el === clip ? "  " + el.videoWidth + " × " + el.videoHeight : "") +
+        (el.error ? "  错误 " + el.error.code : "");
+    });
+  });
+}
+function click(id, fn) { document.getElementById(id).addEventListener("click", fn); }
+function play(el) {
+  el.play().then(function () { record("resolved"); result.textContent = "播放已开始"; },
+                 function (e) { record(e.name); result.textContent = e.name; });
+}
+watch(clip, "");
+watch(tone, "Ogg ");
+click("play", function () { play(clip); });
+click("pause", function () { clip.pause(); tone.pause(); });
+click("seek", function () { clip.currentTime = 1; });
+click("mute", function () { clip.muted = !clip.muted; });
+click("volume", function () { clip.volume = 0.25; });
+click("ogg", function () { clip.pause(); play(tone); });
+[["mp4","av.mp4"],["webm","av.webm"],["silent","silent.mp4"],["bad","corrupt.mp4"],["hd","hd.mp4"]]
+  .forEach(function (item) {
+    click(item[0], function () { tone.pause(); clip.src = "/media/" + item[1]; });
+  });
+play(clip);
+</script>
+</html>

@@ -1,7 +1,7 @@
 [package]
 name = "lavacat-html"
 description = "LavaCat HTML 解析层：html5ever 到自有 DOM 的桥接"
-version = "0.1.6"
+version = "0.1.7"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -14,7 +14,7 @@ default = ["parse-document", "parse-fragment", "resources"]
 parse-document = ["dep:html5ever"]
 # 片段解析（parse_fragment，含上下文命名空间切换），依赖 TreeSink 桥接。
 parse-fragment = ["dep:html5ever"]
-# 子资源清单收集（样式表 / 图片），只收集不解析，纯遍历自研 DOM。
+# 子资源清单收集（样式表 / 图片 / 媒体），只收集不解析，纯遍历自研 DOM。
 resources = []
 # 测试专用：WPT scripted 用例的脚本执行（T4）。不开时 scripted 语料落在
 # 基线；开了才经 parse_document_scripted + JSRT 引擎执行。dev-dependency

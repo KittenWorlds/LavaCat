@@ -18,6 +18,20 @@
 <h1>LavaCat 验收资产索引</h1>
 <p class="note">由 <code>node tools/acceptance/server.cjs</code> 提供。每条资产对应一条可复现的验收判据；完整回归清单见 <code>tools/acceptance/README.md</code>。此页刻意不用 table（table 布局尚未实现）。</p>
 
+<h2>浏览器能力</h2>
+<div class="item">
+  <h3><a href="/jsrunner.html">页面进程 · 标签页与引擎切换</a></h3>
+  <p>F12 查看进程号，点击计数加一。F6 切换引擎，F7 切换调度模式，F8 载入已安装的更新。切换、关闭后台进程或恢复后，计数和点击应继续生效。</p>
+</div>
+<div class="item">
+  <h3><a href="/media.html">媒体播放 · MP4 / WebM / Ogg</a></h3>
+  <p>检查海报、静音策略、比例、暂停、跳转、结束和错误恢复。<a href="/stats">请求统计</a>中的 media.206 应增长。</p>
+</div>
+<div class="item">
+  <h3><a href="http://localhost:8472/webauthn.html">通行密钥 · WebAuthn</a></h3>
+  <p>在 localhost 注册并登录，错误域名报 SecurityError，取消报 AbortError。</p>
+</div>
+
 <h2>性能回归</h2><div class="item"><h3><a href="/performance/scroll-cache.html">CPU 位图缓存与 resize</a></h3><p>滚动越过 256px 边界、改变宽度、选区与嵌套滚动后无旧像素；地址栏不随页面移动。</p></div>
 
 <h2>批次 1（K1 事件 / K2 绘制 / K3 导航网络 / K4 字体）</h2>

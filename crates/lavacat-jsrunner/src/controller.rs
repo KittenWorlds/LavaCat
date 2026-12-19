@@ -1,6 +1,9 @@
-use crate::protocol::{Bootstrap, DomSnapshot, Request, Response};
+mod pool;
+mod recovery;
+use crate::protocol::{Bootstrap, Envelope, Request, Response};
 use crate::{ABI_VERSION, LayoutFrame, RunnerError, error};
 use ipc_channel::ipc::{self, IpcSender};
+pub use pool::BackgroundPool;
 use std::{
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
@@ -20,13 +23,18 @@ pub struct RunnerController {
     executable: PathBuf,
     timeout: Duration,
     child: Option<Child>,
-    commands: IpcSender<Request>,
+    commands: mpsc::SyncSender<Envelope>,
+    release: mpsc::Sender<(u8, u64)>,
+    released: mpsc::Receiver<(u8, u64)>,
+    assets: crate::display::Assets,
     replies: mpsc::Receiver<Response>,
     reader: Option<std::thread::JoinHandle<()>>,
     engine: String,
-    checkpoint: Option<DomSnapshot>,
+    version: String,
+    checkpoint: Option<ipc::IpcSharedMemory>,
     viewport: Option<[f32; 2]>,
     suspended: bool,
+    recovery: Option<recovery::Recovery>,
 }
 impl RunnerController {
     /// Spawn one engine distribution. The executable selects the engine; it
@@ -35,9 +43,11 @@ impl RunnerController {
         if timeout.is_zero() || timeout > Duration::from_secs(60) {
             return Err(error("timeout must be in (0, 60s]"));
         }
-        let (commands, commands_rx) = ipc::channel::<Request>().map_err(error)?;
+        let (commands, commands_rx) = ipc::channel::<Envelope>().map_err(error)?;
         let (replies_tx, replies_rx) = ipc::channel::<Response>().map_err(error)?;
+        let installed = crate::distribution::verify_installed(executable.as_ref())?;
         let mut child = Command::new(executable.as_ref())
+            .arg("--lavacat-jsrunner")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -70,7 +80,17 @@ impl RunnerController {
             }
         };
         let _ = bootstrap_reader.join();
-        let (reply_tx, replies) = mpsc::channel();
+        // One in-flight transaction. The worker absorbs a blocking platform send,
+        // keeping the deadline on the controlling thread without per-input threads.
+        let (queue, pending) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            while let Ok(request) = pending.recv() {
+                if commands.send(request).is_err() {
+                    break;
+                }
+            }
+        });
+        let (reply_tx, replies) = mpsc::sync_channel(1);
         let reader = std::thread::spawn(move || {
             while let Ok(reply) = replies_rx.recv() {
                 if reply_tx.send(reply).is_err() {
@@ -78,17 +98,23 @@ impl RunnerController {
                 }
             }
         });
+        let (release, released) = mpsc::channel();
         let mut controller = Self {
+            release,
+            released,
+            assets: Default::default(),
             executable: executable.as_ref().to_owned(),
             timeout,
             child: Some(child),
-            commands,
+            commands: queue,
             replies,
             reader: Some(reader),
             engine: String::new(),
+            version: String::new(),
             checkpoint: None,
             viewport: None,
             suspended: false,
+            recovery: None,
         };
         let remaining = controller.send_with_deadline(move || {
             let bootstrap = IpcSender::<Bootstrap>::connect(name.trim().to_owned())
@@ -104,13 +130,16 @@ impl RunnerController {
             Response::Hello {
                 abi,
                 engine,
+                version,
                 capabilities,
             } if abi == ABI_VERSION
-                && !engine.is_empty()
-                && capabilities.iter().any(|s| s == "dom-ir-v1")
-                && capabilities.iter().any(|s| s == "layout-ir-v1") =>
+                && crate::distribution::compatible(&engine, &version, &capabilities)
+                && installed.as_ref().is_none_or(|package| {
+                    package.engine() == engine && package.version() == version
+                }) =>
             {
-                controller.engine = engine
+                controller.engine = engine;
+                controller.version = version;
             }
             _ => return Err(error("unsupported runner ABI/hello")),
         }
@@ -120,6 +149,20 @@ impl RunnerController {
     pub fn engine(&self) -> &str {
         &self.engine
     }
+    /// SemVer of the distribution that completed the ABI handshake.
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+    /// Change the next transaction deadline after a bounded network load.
+    /// Includes transport backpressure, script execution and the reply.
+    pub fn set_timeout(&mut self, timeout: Duration) -> Result<(), RunnerError> {
+        if timeout.is_zero() || timeout > Duration::from_secs(60) {
+            return Err(error("timeout must be in (0, 60s]"));
+        }
+        self.timeout = timeout;
+        Ok(())
+    }
+
     /// Operating-system process ID for health diagnostics.
     pub fn process_id(&self) -> Option<u32> {
         self.child.as_ref().map(Child::id)
@@ -158,10 +201,15 @@ impl RunnerController {
         if self.child.is_none() {
             return Err(error("runner is not running; recover from a checkpoint"));
         }
-        let sender = self.commands.clone();
-        let remaining =
-            self.send_with_deadline(move || sender.send(request).map_err(|e| e.to_string()))?;
-        self.receive(remaining)
+        let envelope = Envelope {
+            released: self.released.try_iter().collect(),
+            request,
+        };
+        if self.commands.try_send(envelope).is_err() {
+            self.stop();
+            return Err(error("runner writer is unavailable"));
+        }
+        self.receive(self.timeout)
     }
     // IPC connect/send can block too. Keep them outside the controlling thread
     // so the same deadline covers backpressure as well as the response wait.
@@ -212,6 +260,7 @@ impl RunnerController {
         })?;
         self.checkpoint = None;
         self.viewport = None;
+        self.recovery = None;
         self.checkpoint()
     }
     /// Evaluate in the child, pump microtasks, and checkpoint the resulting DOM.
@@ -224,7 +273,7 @@ impl RunnerController {
         self.checkpoint()
     }
     /// Dispatch a basic bubbling/cancelable Event to a page-local node identity.
-    /// Typed pointer/key payloads and renderer hit testing are not yet integrated.
+    /// The browser uses [`Self::turn`] for typed native input and hit testing.
     pub fn dispatch(&mut self, node: u64, kind: &str) -> Result<(), RunnerError> {
         if kind.len() > 256 {
             return Err(error("event type exceeds budget"));
@@ -235,23 +284,40 @@ impl RunnerController {
         })?;
         self.checkpoint()
     }
+    fn accept_frame(
+        &mut self,
+        publication: crate::protocol::Published,
+    ) -> Result<LayoutFrame, RunnerError> {
+        let result = LayoutFrame::receive(publication, &mut self.assets, self.release.clone());
+        if result.is_err() {
+            // Invalid publication or resource references desynchronize the cache.
+            self.stop();
+        }
+        result
+    }
+
     /// Generate a complete immutable layout frame; the previous frame remains
-    /// valid until its last owner drops it (no shared mutable frame slots).
+    /// valid until its last owner drops it. Three retained frames apply backpressure.
     pub fn layout(&mut self, width: f32, height: f32) -> Result<LayoutFrame, RunnerError> {
         match self.request(Request::Layout { width, height })? {
-            Response::Frame(memory) => {
-                let frame = LayoutFrame::new(memory)?;
+            Response::Frame(publication) => {
+                let frame = self.accept_frame(publication)?;
                 self.viewport = Some([width, height]);
                 Ok(frame)
             }
             _ => Err(error("expected layout frame")),
         }
     }
-    /// Update the engine-neutral recovery checkpoint; JS heap/closures/timers are
-    /// excluded from ABI 1 and must be rebuilt explicitly by the caller.
+    /// Update the engine-neutral recovery checkpoint. Browser pages also keep
+    /// bounded scalar global values and remaining timer deadlines.
     pub fn checkpoint(&mut self) -> Result<(), RunnerError> {
+        if self.recovery.is_some() {
+            return self.save_page();
+        }
         match self.request(Request::Export)? {
-            Response::Checkpoint(snapshot) => {
+            Response::Checkpoint(snapshot)
+                if !snapshot.is_empty() && snapshot.len() <= crate::MAX_SNAPSHOT_BYTES =>
+            {
                 self.checkpoint = Some(snapshot);
                 Ok(())
             }
@@ -270,13 +336,28 @@ impl RunnerController {
         self.suspended = false;
         Ok(())
     }
+    /// Query the page count, live frame slots and resource usage of an instance.
+    pub fn usage(&mut self) -> Result<crate::Usage, RunnerError> {
+        match self.request(Request::Status)? {
+            Response::Status(usage) => Ok(usage),
+            _ => Err(error("expected instance usage")),
+        }
+    }
+
     /// Explicit health probe. An unresponsive child is terminated on timeout.
     pub fn heartbeat(&mut self) -> Result<(), RunnerError> {
-        self.ack(Request::Heartbeat)
+        self.ack(Request::Heartbeat)?;
+        if self.recovery.as_ref().is_some_and(|r| r.pending) {
+            self.maybe_save(false)?;
+        }
+        Ok(())
     }
     /// Restore the most recent committed DOM checkpoint in a fresh process.
-    /// This does not restore JS execution state or replay earlier scripts.
+    /// For a browser page, prefer [`Self::recover_page`] to receive the new frame.
     pub fn recover(&mut self) -> Result<(), RunnerError> {
+        if self.recovery.is_some() {
+            return self.recover_page().map(drop);
+        }
         let snapshot = self
             .checkpoint
             .clone()
@@ -298,6 +379,9 @@ impl RunnerController {
     /// Old-process teardown happens after candidate readiness, not a fixed delay.
     /// The execution-state limitations of `recover` apply here too.
     pub fn switch_distribution(&mut self, executable: impl AsRef<Path>) -> Result<(), RunnerError> {
+        if self.recovery.is_some() {
+            return self.switch_page(executable, |_, _| true).map(drop);
+        }
         let was_suspended = self.suspended;
         if !was_suspended {
             self.suspend()?;
@@ -343,5 +427,68 @@ impl Drop for RunnerController {
         // own the parent's reply sender while unwinding. EOF releases this
         // reader as soon as that sender drops; joining here would deadlock.
         self.reader.take();
+    }
+}
+
+/// A complete HTML task transaction. The page can produce effects without
+/// publishing a frame, e.g. when a wheel event moves just the viewport.
+pub struct PageUpdate {
+    /// New immutable frame, present when layout or paint has changed.
+    pub frame: Option<LayoutFrame>,
+    /// Browser actions and next wakeup.
+    pub effects: crate::PageEffects,
+}
+
+impl RunnerController {
+    fn page_request(&mut self, request: Request) -> Result<PageUpdate, RunnerError> {
+        let Response::Page(reply) = self.request(request)? else {
+            self.stop();
+            return Err(error("expected page update"));
+        };
+        let frame = reply.frame.map(|f| self.accept_frame(f)).transpose()?;
+        Ok(PageUpdate {
+            frame,
+            effects: reply.effects,
+        })
+    }
+
+    /// Commit a decoded response in an isolated HTML §8 page realm.
+    pub fn open_page(&mut self, navigation: crate::Navigation) -> Result<PageUpdate, RunnerError> {
+        if navigation.html.len() > lavacat_page::resources::MAX_DOCUMENT_BODY_BYTES * 3
+            || navigation.base_url.len() > 65536
+        {
+            return Err(error("navigation exceeds budget"));
+        }
+        let update = self.page_request(Request::Open(navigation))?;
+        self.checkpoint = None;
+        self.viewport = None;
+        self.recovery = Some(recovery::Recovery::default());
+        self.maybe_save(true)?;
+        Ok(update)
+    }
+
+    /// Handle ordered UI/host tasks. An empty batch services HTML timers.
+    pub fn turn(&mut self, inputs: Vec<crate::Input>) -> Result<PageUpdate, RunnerError> {
+        if inputs.len() > 256 {
+            return Err(error("task batch exceeds budget"));
+        }
+        let urgent = inputs.iter().any(|input| {
+            matches!(
+                input,
+                crate::Input::Key(_)
+                    | crate::Input::Pointer(crate::PointerPhase::Up, _)
+                    | crate::Input::Complete(_)
+                    | crate::Input::Resize(_)
+            )
+        });
+        let changed = inputs.is_empty()
+            || inputs
+                .iter()
+                .any(|input| !matches!(input, crate::Input::Pointer(crate::PointerPhase::Move, _)));
+        let update = self.page_request(Request::Turn(inputs))?;
+        if changed || update.frame.is_some() || !update.effects.requests.is_empty() {
+            self.maybe_save(urgent)?;
+        }
+        Ok(update)
     }
 }

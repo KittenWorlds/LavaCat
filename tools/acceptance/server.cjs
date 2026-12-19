@@ -1,7 +1,8 @@
 // LavaCat 实机验收站（仅回环，端口 8472）。
 //
 // 用途：为 Computer Use 实机验收提供可复现的页面与端点。浏览器本身没有
-// 无头模式，验收靠架构师点窗口；本服务器负责把「判据」变成固定 URL，
+// 无头模式，页面进程、认证器与媒体分别使用 /jsrunner.html、/webauthn.html 和 /media.html，
+// 均由下方的静态路由提供。本服务器负责把判据变成固定 URL，
 // 并用 /stats 记录每个 URL 的请求次数，使「缓存命中 / 字体去重 / 302 落点」
 // 这类不可见行为可以被计数断言。
 //
@@ -16,7 +17,7 @@
 
 const http = require("node:http");
 const { readFileSync, existsSync, statSync } = require("node:fs");
-const { join, extname } = require("node:path");
+const { join, extname, sep } = require("node:path");
 
 const PAGES = join(__dirname, "pages");
 const REPO = join(__dirname, "..", "..");
@@ -56,6 +57,9 @@ const K13_IMAGES = {
 };
 
 const MIME = {
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".ogg": "audio/ogg",
   ".html": "text/html; charset=utf-8",
   ".png": "image/png",
   ".ttf": "font/ttf",
@@ -88,10 +92,37 @@ function sendFile(res, file, extraHeaders = {}) {
   );
 }
 
+// RFC 9110 §§14, 15.3.7. Fixtures are local, synthetic and under 1 MB.
+function sendMedia(req, res, fileName) {
+  if (!/^[a-z0-9_-]+\.(mp4|webm|ogg|png)$/.test(fileName)) {
+    return send(res, 404, {}, "");
+  }
+  const file = join(REPO, "tools", "acceptance", "assets", "media", fileName);
+  if (!existsSync(file)) return send(res, 404, {}, "");
+  const data = readFileSync(file);
+  const etag = '"' + require("node:crypto").createHash("sha256").update(data).digest("hex") + '"';
+  const headers = { "Accept-Ranges": "bytes", "Content-Type": MIME[extname(file)], ETag: etag };
+  const range = req.headers.range;
+  if (!range || (req.headers["if-range"] && req.headers["if-range"] !== etag)) {
+    return send(res, 200, { ...headers, "Content-Length": data.length }, data);
+  }
+  bump("media.range");
+  const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+  const start = match && match[1] ? Number(match[1]) : Math.max(0, data.length - Number(match?.[2]));
+  const end = match && match[1] && match[2] ? Math.min(Number(match[2]), data.length - 1) : data.length - 1;
+  if (!match || !Number.isSafeInteger(start) || start > end || start >= data.length) {
+    bump("media.416");
+    return send(res, 416, { ...headers, "Content-Range": "bytes */" + data.length }, "");
+  }
+  bump("media.206");
+  return send(res, 206, { ...headers, "Content-Length": end - start + 1,
+    "Content-Range": "bytes " + start + "-" + end + "/" + data.length }, data.subarray(start, end + 1));
+}
+
 function resolveStatic(url) {
   // URL 路径直接映射到 pages/；目录补 index.html
   const clean = join(PAGES, url);
-  if (!clean.startsWith(PAGES)) return null; // 防目录穿越
+  if (clean !== PAGES && !clean.startsWith(PAGES + sep)) return null; // 防目录穿越
   if (existsSync(clean) && statSync(clean).isDirectory()) return join(clean, "index.html");
   return clean;
 }
@@ -99,10 +130,15 @@ function resolveStatic(url) {
 http
   .createServer((req, res) => {
     const url = req.url.split("?")[0].split("#")[0];
-    const decoded = decodeURIComponent(url);
+    let decoded;
+    try { decoded = decodeURIComponent(url); } catch { return send(res, 400, {}, ""); }
+    if (decoded.includes("\0")) return send(res, 400, {}, "");
     console.log(`REQ ${req.method} ${decoded} ua=${req.headers["user-agent"] ?? "-"}`);
     bump(decoded);
 
+    if (decoded.startsWith("/media/")) {
+      return sendMedia(req, res, decoded.slice("/media/".length));
+    }
     if (decoded === "/stats") {
       send(res, 200, { "Content-Type": "application/json; charset=utf-8" }, JSON.stringify(Object.fromEntries(counts), null, 0));
       return;
@@ -151,7 +187,7 @@ http
       return;
     }
 
-    const alias = ALIASES[decoded];
+    const alias = Object.hasOwn(ALIASES, decoded) && ALIASES[decoded];
     if (alias) {
       sendFile(res, join(PAGES, alias));
       return;

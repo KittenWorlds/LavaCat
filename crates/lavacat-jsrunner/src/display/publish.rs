@@ -1,0 +1,402 @@
+use super::*;
+use crate::{FRAME_SLOTS, MAX_SNAPSHOT_BYTES, protocol::Published, snapshot::LayoutSnapshot};
+use ipc_channel::ipc::IpcSharedMemory;
+use lavacat_page::pipeline::ContainerScrollArea;
+use std::collections::HashMap;
+
+fn rgba(c: Color) -> Rgba {
+    [c.r, c.g, c.b, c.a]
+}
+fn bounds(r: Rect) -> [f32; 4] {
+    [r.x, r.y, r.width, r.height]
+}
+
+#[derive(Hash, PartialEq, Eq, Clone, Copy)]
+enum Key {
+    Font(u64, u32),
+    Image(usize),
+}
+
+#[derive(Default)]
+pub(crate) struct Publisher {
+    slots: [Option<u64>; FRAME_SLOTS],
+    cursor: usize,
+    cache: HashMap<Key, u32>,
+    // Pin addresses used as keys. Bytes are also charged to the process cap.
+    images: Vec<Arc<Image>>,
+    bytes: usize,
+}
+
+impl Publisher {
+    pub(crate) fn usage(&self) -> (usize, usize) {
+        (self.bytes, self.slots.iter().flatten().count())
+    }
+
+    pub fn release(&mut self, released: Vec<(u8, u64)>) -> Result<(), RunnerError> {
+        for (index, sequence) in released {
+            let slot = self
+                .slots
+                .get_mut(index as usize)
+                .ok_or_else(|| error("invalid frame slot"))?;
+            if *slot != Some(sequence) {
+                return Err(error("stale frame credit"));
+            }
+            *slot = None;
+        }
+        Ok(())
+    }
+
+    pub fn publish(
+        &mut self,
+        mut snapshot: LayoutSnapshot,
+        scene: Scene,
+        canvas: Scene,
+        video: &HashMap<usize, u64>,
+        bars: Vec<ContainerScrollArea>,
+    ) -> Result<Published, RunnerError> {
+        let slot = (0..FRAME_SLOTS)
+            .map(|i| (self.cursor + i) % FRAME_SLOTS)
+            .find(|&i| self.slots[i].is_none())
+            .ok_or_else(|| error("all layout slots are in use"))?;
+        let mut batch = Batch::default();
+        snapshot.display = DisplayList {
+            page: batch.list(self, scene, video)?,
+            canvas: batch.list(self, canvas, &HashMap::new())?,
+            bars: bars
+                .into_iter()
+                .map(|b| Bar {
+                    node: b.node.index() as u64,
+                    offset: b.scroll,
+                    max: b.max_scroll,
+                    rect: [
+                        b.padding_box.x,
+                        b.padding_box.y,
+                        b.padding_box.width,
+                        b.padding_box.height,
+                    ],
+                })
+                .collect(),
+        };
+        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&snapshot).map_err(error)?;
+        if bytes.len() > MAX_SNAPSHOT_BYTES {
+            return Err(error("layout frame exceeds budget"));
+        }
+        let memory = IpcSharedMemory::from_bytes(&bytes);
+        let assets = (!batch.entries.is_empty()).then(|| AssetBatch {
+            first: self.cache.len() as u32,
+            entries: batch.entries,
+            bytes: IpcSharedMemory::from_bytes(&batch.bytes),
+        });
+        // Publish only after every validation/allocation succeeded. A failed
+        // frame neither consumes a credit nor advances the peer's asset table.
+        self.bytes += batch.bytes.len();
+        self.images.extend(batch.images);
+        self.cache.extend(batch.keys);
+        self.slots[slot] = Some(snapshot.sequence);
+        self.cursor = (slot + 1) % FRAME_SLOTS;
+        Ok(Published {
+            slot: slot as u8,
+            memory,
+            assets,
+        })
+    }
+}
+
+#[derive(Default)]
+struct Batch {
+    keys: HashMap<Key, u32>,
+    entries: Vec<AssetInfo>,
+    images: Vec<Arc<Image>>,
+    bytes: Vec<u8>,
+}
+
+impl Batch {
+    fn asset(
+        &mut self,
+        base: &Publisher,
+        key: Key,
+        data: &[u8],
+        info: AssetInfo,
+    ) -> Result<u32, RunnerError> {
+        if let Some(&id) = base.cache.get(&key).or_else(|| self.keys.get(&key)) {
+            return Ok(id);
+        }
+        let index = base.cache.len() + self.entries.len();
+        if index >= MAX_ASSETS || base.bytes + self.bytes.len() + data.len() > MAX_ASSET_BYTES {
+            return Err(error("page resources exceed budget"));
+        }
+        self.keys.insert(key, index as u32);
+        self.entries.push(info);
+        self.bytes.extend_from_slice(data);
+        Ok(index as u32)
+    }
+
+    fn list(
+        &mut self,
+        base: &Publisher,
+        scene: Scene,
+        video: &HashMap<usize, u64>,
+    ) -> Result<Vec<Entry>, RunnerError> {
+        let vertical = scene.vertical_bounds();
+        let mut entries = Vec::with_capacity(scene.commands.len());
+        for (command, extents) in scene.commands.into_iter().zip(vertical) {
+            use Command::*;
+            let op = match command {
+                FillRect { rect, color } => Op::Fill(bounds(rect), rgba(color)),
+                StrokeRect { rect, color, width } => Op::Stroke(bounds(rect), rgba(color), width),
+                FillRoundedRect { rect, radii, color } => {
+                    Op::Rounded(bounds(rect), radii, rgba(color))
+                }
+                StrokeRoundedRect {
+                    rect,
+                    radii,
+                    color,
+                    width,
+                } => Op::Edge(bounds(rect), radii, rgba(color), width),
+                FillGradient {
+                    rect,
+                    radii,
+                    start,
+                    end,
+                    stops,
+                } => Op::Gradient {
+                    rect: bounds(rect),
+                    radii,
+                    start,
+                    end,
+                    stops: stops
+                        .into_iter()
+                        .map(|s| Stop {
+                            offset: s.offset,
+                            color: rgba(s.color),
+                        })
+                        .collect(),
+                },
+                DrawText {
+                    baseline,
+                    size,
+                    color,
+                    glyphs,
+                    fonts,
+                } => Op::Text {
+                    baseline,
+                    size,
+                    color: rgba(color),
+                    glyphs: glyphs
+                        .into_iter()
+                        .map(|g| Glyph {
+                            id: g.id,
+                            x: g.x,
+                            y: g.y,
+                            font: g.font,
+                        })
+                        .collect(),
+                    fonts: fonts
+                        .into_iter()
+                        .map(|font| {
+                            self.asset(
+                                base,
+                                Key::Font(font.id(), font.index()),
+                                font.data(),
+                                AssetInfo::Font {
+                                    length: font.data().len() as u32,
+                                    index: font.index(),
+                                    id: font.id(),
+                                },
+                            )
+                        })
+                        .collect::<Result<_, _>>()?,
+                },
+                DrawImage { rect, image } => {
+                    if let Some(&node) = video.get(&image) {
+                        Op::Video(bounds(rect), node)
+                    } else {
+                        let image = scene
+                            .images
+                            .get(image)
+                            .ok_or_else(|| error("missing image"))?;
+                        let key = Key::Image(Arc::as_ptr(image) as usize);
+                        let count = self.entries.len();
+                        let index = self.asset(
+                            base,
+                            key,
+                            &image.data,
+                            AssetInfo::Image {
+                                width: image.width,
+                                height: image.height,
+                            },
+                        )?;
+                        if self.entries.len() != count {
+                            self.images.push(image.clone())
+                        }
+                        Op::Image(bounds(rect), index)
+                    }
+                }
+                PushClip { rect } => Op::Push(bounds(rect)),
+                PopClip => Op::Pop,
+            };
+            entries.push(Entry {
+                bounds: extents.map(|(low, high)| [low, high]),
+                op,
+            });
+        }
+        Ok(entries)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ABI_VERSION, LayoutFrame, snapshot::LayoutNode};
+
+    fn frame(sequence: u64) -> LayoutSnapshot {
+        LayoutSnapshot {
+            abi: ABI_VERSION,
+            sequence,
+            width: 640.,
+            height: 480.,
+            nodes: vec![LayoutNode {
+                node: 0,
+                parent: u32::MAX,
+                rect: [0., 0., 640., 480.],
+                text: String::new(),
+            }],
+            display: Default::default(),
+        }
+    }
+
+    #[test]
+    fn complete_display_list_preserves_paint_order_resources_and_tile_clips() {
+        let mut publisher = Publisher::default();
+        let mut assets = Assets::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let rect = Rect {
+            x: 12.,
+            y: 15.,
+            width: 240.,
+            height: 121.,
+        };
+        let color = Color::opaque(14, 59, 125);
+        let radii = [3., 5., 7., 11.];
+        let image = Arc::new(Image::new(2, 1, vec![0, 65, 81, 255, 255, 22, 0, 0]));
+        let face = ResolvedFont::from_snapshot(
+            Arc::from(
+                &include_bytes!("../../../lavacat-text/tests/data/SpaceMono-Regular.ttf")[..],
+            ),
+            0,
+            55,
+        )
+        .unwrap();
+        let scene = Scene {
+            commands: vec![
+                Command::PushClip { rect },
+                Command::FillRect { rect, color },
+                Command::FillRoundedRect { rect, color, radii },
+                Command::StrokeRect {
+                    rect,
+                    color,
+                    width: 2.,
+                },
+                Command::StrokeRoundedRect {
+                    rect,
+                    color,
+                    radii,
+                    width: 2.,
+                },
+                Command::FillGradient {
+                    rect,
+                    radii,
+                    start: [12., 15.],
+                    end: [23., 18.],
+                    stops: vec![GradientStop { offset: 0.5, color }],
+                },
+                Command::DrawText {
+                    baseline: 44.,
+                    size: 16.,
+                    color,
+                    fonts: vec![face],
+                    glyphs: vec![TextGlyph {
+                        id: 20,
+                        font: 0,
+                        x: 12.,
+                        y: 0.,
+                    }],
+                },
+                Command::DrawImage { rect, image: 0 },
+                Command::PopClip,
+            ],
+            images: vec![image],
+        };
+        for seq in 1..=6 {
+            publisher.release(rx.try_iter().collect()).unwrap();
+            let publication = publisher
+                .publish(
+                    frame(seq),
+                    scene.clone(),
+                    Scene::default(),
+                    &HashMap::new(),
+                    vec![],
+                )
+                .unwrap();
+            assert_eq!(publication.slot, (seq as u8 - 1) % 3);
+            assert_eq!(publication.assets.is_some(), seq == 1);
+            let view = LayoutFrame::receive(publication, &mut assets, tx.clone()).unwrap();
+            assert_eq!(view.scene_for_band(0., 256., |_| None), scene);
+            assert_eq!(
+                view.scene_for_band(500., 756., |_| None).commands,
+                [Command::PushClip { rect }, Command::PopClip]
+            );
+        }
+    }
+
+    #[test]
+    fn bad_asset_reference_clips_and_stale_acks_do_not_publish() {
+        let mut publisher = Publisher::default();
+        let mut assets = Assets::default();
+        let (tx, _) = std::sync::mpsc::channel();
+        assert!(publisher.release(vec![(0, 1)]).is_err());
+        let mut scene = Scene {
+            commands: vec![Command::PopClip],
+            ..Default::default()
+        };
+        let publication = publisher
+            .publish(
+                frame(1),
+                scene.clone(),
+                Scene::default(),
+                &HashMap::new(),
+                vec![],
+            )
+            .unwrap();
+        assert!(LayoutFrame::receive(publication, &mut assets, tx).is_err());
+        assert!(publisher.release(vec![(0, 2)]).is_err());
+        publisher.release(vec![(0, 1)]).unwrap();
+        assert!(publisher.release(vec![(0, 1)]).is_err());
+        scene.commands[0] = Command::DrawImage {
+            rect: Rect {
+                x: 0.,
+                y: 0.,
+                width: 3.,
+                height: 3.,
+            },
+            image: 50,
+        };
+        assert!(
+            publisher
+                .publish(frame(2), scene, Scene::default(), &HashMap::new(), vec![])
+                .is_err()
+        );
+        assert!(
+            assets
+                .extend(AssetBatch {
+                    first: 0,
+                    entries: vec![AssetInfo::Image {
+                        width: 1,
+                        height: 1
+                    }],
+                    bytes: IpcSharedMemory::from_bytes(&[0])
+                })
+                .is_err()
+        );
+    }
+}

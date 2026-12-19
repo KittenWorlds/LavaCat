@@ -1,0 +1,14 @@
+LavaCat
+Copyright the LavaCat contributors. Distributed under Apache-2.0.
+
+Distributions with the media worker use dynamically linked FFmpeg 8.0.4
+(libavformat, libavcodec, libavutil, libswscale, libswresample, libavfilter
+and libavdevice). FFmpeg is copyright the FFmpeg developers, licensed under
+LGPL-2.1-or-later for this configuration. The libraries are replaceable.
+The corresponding source, build options, license and configuration are
+included with native distributions. See docs/media-native-dependencies.md
+and https://ffmpeg.org/ for origin and security updates.
+
+Codec patent rights and local distribution requirements require separate
+review. The encoder used to generate synthetic test inputs is not shipped.
+See docs/dependencies.html for the Rust dependency inventory.
