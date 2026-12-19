@@ -314,6 +314,11 @@ impl Session {
                 m.usage = usage;
             }
         }
+        if self.active.is_none() {
+            m.pid = None;
+            m.usage = Usage::default();
+            m.checkpoint_bytes = 0;
+        }
         m.background_pid = self.pool.as_ref().and_then(BackgroundPool::process_id);
         m.background_tabs = self.pool.as_ref().map_or(0, BackgroundPool::len);
         m.elapsed = start.elapsed();

@@ -376,6 +376,33 @@ impl MediaHost {
         self.queue = Tick::default();
     }
 
+    /// A replacement realm has a new promise ID space. Retain the decoder,
+    /// clock and displayed picture, but never settle an old play promise in it.
+    pub fn rebind(&mut self) {
+        self.queue = Tick::default();
+        for element in self.elements.values_mut() {
+            element.pending.clear();
+            element.paused_requests.clear();
+            if let Some(session) = &element.session {
+                element.emit(&mut self.queue, session.state(), None);
+            }
+        }
+    }
+
+    /// Pictures currently available for the archived display list. Whether
+    /// to show a poster instead is decided by the page's media task.
+    pub fn pictures(&self) -> std::collections::HashMap<u64, Arc<Image>> {
+        self.elements
+            .iter()
+            .filter_map(|(&node, el)| {
+                el.frame
+                    .as_ref()
+                    .filter(|_| el.revealed)
+                    .map(|frame| (node, frame.clone()))
+            })
+            .collect()
+    }
+
     /// Reconcile changed sources before processing commands from the same
     /// script turn. Coalesce src setter plus explicit load into one actual open.
     pub fn sync(&mut self, list: Vec<MediaElement>) {

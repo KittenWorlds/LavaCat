@@ -105,6 +105,13 @@ jobs:
             export LAVACAT_TEST_RUNNER="$(cygpath -w "$LAVACAT_TEST_RUNNER.exe")"
           fi
           cargo test --locked -p lavacat-chrome --test shared_frame -- --include-ignored
+          cargo test --locked -p lavacat-chrome --features test-authenticator --lib app::tests_session -- --include-ignored
+          cargo check --locked -p lavacat-chrome --no-default-features --features window
+          cargo tree --locked --prefix none -p lavacat-chrome --no-default-features --features window -e normal > window-deps.txt
+          if grep -E '^(rquickjs|boa_engine) ' window-deps.txt; then
+            echo 'The release window must not link a JS engine'
+            exit 1
+          fi
 
   # ---------- 依赖安全 / 许可证门禁（cargo-deny）----------
   deny:

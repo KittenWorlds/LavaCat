@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title id="title">JsRunner 0</title>
+<style>
+body {font-family:sans-serif; background:#f2f6f9; margin:32px; color:#1e3148; max-width:720px}
+main {background:white; padding:24px; border-radius:10px; border:1px solid #d7e0e8}
+h1 {font-size:25px; margin:0 0 12px}
+p {font-size:15px; line-height:1.6}
+#increase {width:230px; background:#1c487c; color:white; padding:14px; border-radius:6px}
+#count {font-size:24px; color:#126455}
+#key {color:#165699}
+</style>
+<main>
+<h1>页面进程</h1>
+<div id="increase">计数加一</div>
+<p>当前计数　<span id="count">0</span></p>
+<p id="key">按向下键，文字应改变，页面不应滚动。</p>
+<p id="timer">等待定时器</p>
+<p>点击计数加一，窗口标题与计数同步。按 F12 查看引擎、进程号和帧数。</p>
+<p>按 F6 切换引擎，F7 切换调度模式，F8 重新载入已安装的发行包。计数应保留，再次点击仍应递增。</p>
+<p>用 Ctrl+T 新建标签页，Ctrl+Tab 切回。每个页面单独计数，Ctrl+W 关闭当前标签页。</p>
+<p>按 F12 收起面板后，用鼠标滚动到下方，再切回本页，滚动位置应保留。</p>
+<div style="height:510px;background:#eff5f8"></div>
+<p>滚动检查已到页尾。<a href="/media.html">前往媒体页</a></p>
+</main>
+<script>
+var count = document.getElementById("count");
+document.getElementById("increase").addEventListener("click", function () {
+  count.textContent = String(Number(count.textContent) + 1);
+  document.getElementById("title").textContent = "JsRunner " + count.textContent;
+});
+document.addEventListener("keydown", function (event) {
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    document.getElementById("key").textContent = "ArrowDown canceled";
+  }
+});
+setTimeout(function () {
+  document.getElementById("timer").textContent = "定时器已触发";
+}, 400);
+</script>
+</html>
