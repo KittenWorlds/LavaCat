@@ -1,6 +1,7 @@
 //! Browser-side Fetch broker. Only the browser can create a transport or
 //! issue an endpoint. Each endpoint belongs to one Open and one worker.
-use crate::protocol::{ResourceLane, ResourceQuery};
+mod fonts;
+use crate::protocol::{ResourceData, ResourceLane, ResourceQuery};
 use crate::{RunnerError, error};
 use ipc_channel::{
     TryRecvError,
@@ -26,6 +27,7 @@ const MAX_TRANSFER_BYTES: usize = 256 * 1024 * 1024;
 /// it preserves the HTTP cache across page replacements. Workers never own a
 /// document, the user's credentials or any device session.
 pub struct ResourceBroker {
+    fonts: Arc<Mutex<fonts::Session>>,
     workers: Vec<SyncSender<WorkerLane>>,
 }
 
@@ -59,14 +61,19 @@ impl ResourceBroker {
                 .map_err(|_| error("resource worker unavailable"))?;
             workers.push(tx);
         }
-        Ok(Self { workers })
+        Ok(Self {
+            workers,
+            fonts: Arc::default(),
+        })
     }
 
     pub(super) fn begin(
         &self,
         timeout: Duration,
+        document_url: &str,
     ) -> Result<(Load, Vec<ResourceLane>), RunnerError> {
         let load = Load(Arc::new(Grant {
+            fonts: fonts::Candidates::new(document_url, self.fonts.clone()),
             deadline: Instant::now() + timeout,
             revoked: AtomicBool::new(false),
             requests: Mutex::new(MAX_REQUESTS),
@@ -95,6 +102,13 @@ impl ResourceBroker {
 }
 
 pub(super) struct Load(Arc<Grant>);
+impl Load {
+    pub(super) fn registered_fonts(&self, registered: u32) {
+        if self.0.active() {
+            self.0.fonts.commit(registered);
+        }
+    }
+}
 impl Drop for Load {
     fn drop(&mut self) {
         self.0.revoked.store(true, Ordering::Release);
@@ -102,6 +116,7 @@ impl Drop for Load {
 }
 
 struct Grant {
+    fonts: fonts::Candidates,
     deadline: Instant,
     revoked: AtomicBool,
     requests: Mutex<usize>,
@@ -124,11 +139,7 @@ impl Grant {
         !self.revoked.load(Ordering::Acquire) && Instant::now() < self.deadline
     }
 
-    fn fetch(
-        &self,
-        transport: &dyn NetworkFetcher,
-        query: ResourceQuery,
-    ) -> Option<IpcSharedMemory> {
+    fn fetch(&self, transport: &dyn NetworkFetcher, query: ResourceQuery) -> Option<ResourceData> {
         if !self.active() || !debit(&self.requests, 1) {
             return None;
         }
@@ -144,6 +155,20 @@ impl Grant {
         let url = Url::parse(&url).ok()?;
         if !url.is_anonymous_http() || url.as_str().len() > crate::MAX_URL_BYTES {
             return None;
+        }
+        if destination == Destination::Font
+            && let Some(body) = self.fonts.lookup(url.as_str())
+        {
+            if !self.active()
+                || body.len() > destination.max_body_bytes()
+                || !debit(&self.bytes, body.len())
+            {
+                return None;
+            }
+            return Some(ResourceData {
+                bytes: IpcSharedMemory::from_bytes(&body),
+                font_bit: 0,
+            });
         }
         let request = Request {
             method: Method::Get,
@@ -161,13 +186,19 @@ impl Grant {
         {
             return None;
         }
-        Some(IpcSharedMemory::from_bytes(&response.body))
+        let bytes = IpcSharedMemory::from_bytes(&response.body);
+        let font_bit = if destination == Destination::Font {
+            self.fonts.offer(request.url, response).unwrap_or(0)
+        } else {
+            0
+        };
+        Some(ResourceData { bytes, font_bit })
     }
 }
 
 struct WorkerLane {
     rx: IpcReceiver<ResourceQuery>,
-    tx: IpcSender<Option<IpcSharedMemory>>,
+    tx: IpcSender<Option<ResourceData>>,
     grant: Arc<Grant>,
 }
 
@@ -230,6 +261,7 @@ mod tests {
 
     fn grant(requests: usize, bytes: usize) -> Grant {
         Grant {
+            fonts: fonts::Candidates::new(URL, Arc::default()),
             deadline: Instant::now() + Duration::from_secs(5),
             revoked: AtomicBool::new(false),
             requests: Mutex::new(requests),
@@ -291,7 +323,7 @@ mod tests {
     fn exhaustion_and_expiry_do_not_issue_additional_requests() {
         let probe = Probe::default();
         let g = grant(1, URL.len() + 4);
-        assert_eq!(&*g.fetch(&probe, script()).unwrap(), &[1; 4]);
+        assert_eq!(&*g.fetch(&probe, script()).unwrap().bytes, &[1; 4]);
         assert!(g.fetch(&probe, script()).is_none());
         let mut g = grant(1, MAX_TRANSFER_BYTES);
         g.deadline = Instant::now();
@@ -301,6 +333,21 @@ mod tests {
         drop(load);
         assert!(g.fetch(&probe, script()).is_none());
         assert_eq!(probe.requests.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_font_hit_still_spends_credits_and_never_supplies_a_script() {
+        let g = grant(4, 4 * URL.len() + 3 * 4);
+        let probe = Probe::default();
+        let font = || ResourceQuery::Font(URL.into());
+        let first = g.fetch(&probe, font()).unwrap();
+        g.fonts.commit(first.font_bit);
+        assert_eq!(g.fetch(&probe, font()).unwrap().font_bit, 0);
+        assert_eq!(probe.requests.load(Ordering::Relaxed), 1);
+        assert!(g.fetch(&probe, script()).is_some());
+        assert_eq!(probe.requests.load(Ordering::Relaxed), 2);
+        assert!(g.fetch(&probe, font()).is_none());
+        assert_eq!(probe.requests.load(Ordering::Relaxed), 2);
     }
 
     #[test]

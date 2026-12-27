@@ -172,8 +172,10 @@ impl State {
                 navigation,
                 resources,
             } => {
-                let mut browser = Browser::open(navigation, self.factory, resources)?;
-                let next = browser.turn(vec![], &mut self.publisher, &mut self.sequence)?;
+                let (mut browser, registered_fonts) =
+                    Browser::open(navigation, self.factory, resources)?;
+                let mut next = browser.turn(vec![], &mut self.publisher, &mut self.sequence)?;
+                next.registered_fonts = registered_fonts;
                 self.page = None;
                 self.script = None;
                 self.browser = Some(browser);

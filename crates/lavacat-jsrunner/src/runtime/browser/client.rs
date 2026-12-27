@@ -4,11 +4,30 @@ use crate::protocol::{ResourceLane, ResourceQuery};
 use lavacat_network::{Destination, Method, NetworkError, NetworkFetcher, Request, Response};
 use std::sync::Mutex;
 
-pub(super) struct ResourceClient(Mutex<Vec<ResourceLane>>);
+pub(super) struct ResourceClient {
+    lanes: Mutex<Vec<ResourceLane>>,
+    candidates: Mutex<Vec<(String, u32)>>,
+}
 
 impl ResourceClient {
     pub(super) fn new(lanes: Vec<ResourceLane>) -> Self {
-        Self(Mutex::new(lanes))
+        Self {
+            lanes: Mutex::new(lanes),
+            candidates: Mutex::default(),
+        }
+    }
+
+    pub(super) fn registered_fonts(
+        &self,
+        fonts: &lavacat_page::resources::FontOrchestrator,
+    ) -> u32 {
+        let Ok(candidates) = self.candidates.lock() else {
+            return 0;
+        };
+        candidates
+            .iter()
+            .filter(|(url, _)| fonts.registered(url))
+            .fold(0, |bits, (_, bit)| bits | bit)
     }
 }
 
@@ -35,7 +54,7 @@ impl NetworkFetcher for ResourceClient {
             Destination::Font => ResourceQuery::Font,
         };
         let lane = self
-            .0
+            .lanes
             .lock()
             .map_err(|_| NetworkError::Transport)?
             .pop()
@@ -44,13 +63,20 @@ impl NetworkFetcher for ResourceClient {
             .send(query(req.url.clone()))
             .map_err(|_| NetworkError::Transport)?;
         let reply = lane.responses.recv().map_err(|_| NetworkError::Transport)?;
-        self.0
+        self.lanes
             .lock()
             .map_err(|_| NetworkError::Transport)?
             .push(lane);
-        let bytes = reply.ok_or(NetworkError::Transport)?;
+        let response = reply.ok_or(NetworkError::Transport)?;
+        let bytes = response.bytes;
         if bytes.len() > destination.max_body_bytes() {
             return Err(NetworkError::TooLarge);
+        }
+        if destination == Destination::Font
+            && response.font_bit != 0
+            && let Ok(mut pending) = self.candidates.lock()
+        {
+            pending.push((req.url.clone(), response.font_bit));
         }
         // As in offline Replay, only the body is consumed. No response headers,
         // redirect targets, credentials or transport diagnostics cross IPC.

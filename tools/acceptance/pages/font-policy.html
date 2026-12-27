@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>字体缓存和重试</title>
+<style>
+@font-face { font-family: Regular; src: url("/font/space-mono.ttf"); }
+@font-face { font-family: Private; src: url("/font/no-store.ttf"); }
+@font-face { font-family: Broken; src: url("/font/broken.ttf"); }
+body { font-family: sans-serif; margin: 32px; color: #243653; max-width: 760px; }
+.sample { font-size: 27px; }
+</style>
+<h1>字体缓存和重试</h1>
+<p>前两行使用 Space Mono，第三行因字体损坏回退到系统字体。</p>
+<p class="sample" style="font-family: Regular">Wi 0123456789</p>
+<p class="sample" style="font-family: Private">Wi 0123456789</p>
+<p class="sample" style="font-family: Broken, serif">Wi 0123456789</p>
+<p>按 F5，检查 <a href="/stats">请求计数</a>。只有 no-store.ttf 和 broken.ttf 应增加。</p>
+<p><a href="/font-fill.html">继续检查缓存淘汰</a></p>
+</html>

@@ -82,19 +82,22 @@ impl Browser {
         nav: Navigation,
         factory: RealmFactory,
         resources: Vec<ResourceLane>,
-    ) -> Result<Self, RunnerError> {
+    ) -> Result<(Self, u32), RunnerError> {
         check_viewport(nav.viewport)?;
         let fetcher = recovery::Recorder::new(client::ResourceClient::new(resources));
         let secure = nav.secure;
-        let mut page = Self::load(nav, factory, &fetcher)?;
+        let mut fonts = FontOrchestrator::new();
+        let mut page = Self::load(nav, factory, &fetcher, &mut fonts)?;
+        let registered = fetcher.inner.registered_fonts(&fonts);
         page.resources = fetcher.freeze(&mut page, secure);
-        Ok(page)
+        Ok((page, registered))
     }
 
     fn load(
         nav: Navigation,
         factory: RealmFactory,
         fetcher: &dyn NetworkFetcher,
+        fonts: &mut FontOrchestrator,
     ) -> Result<Self, RunnerError> {
         let Navigation {
             html,
@@ -131,7 +134,6 @@ impl Browser {
                 }
             }
         }
-        let mut fonts = FontOrchestrator::new();
         let requests = fonts.collect(&parts.stylesheets, &base);
         fonts.register(resources::fetch_fonts(fetcher, &requests));
         let shaper = ParleyTextShaper::with_registry(fonts.registry());
@@ -291,7 +293,11 @@ impl Browser {
             .unwrap_or_default()
             .as_millis() as u64;
         effects.timer_ms = self.timer.map(|due| due.saturating_sub(now));
-        Ok(PageReply { frame, effects })
+        Ok(PageReply {
+            frame,
+            effects,
+            registered_fonts: 0,
+        })
     }
 
     fn dispatch(

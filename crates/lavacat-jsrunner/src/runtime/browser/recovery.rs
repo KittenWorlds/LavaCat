@@ -41,7 +41,7 @@ struct Bodies {
 }
 
 pub(super) struct Recorder<F> {
-    inner: F,
+    pub(super) inner: F,
     recorded: Mutex<Option<Bodies>>,
 }
 impl<F> Recorder<F> {
@@ -238,7 +238,12 @@ impl Browser {
             secure: source.secure,
             viewport: state.viewport,
         };
-        let mut page = Self::load(nav, factory, &Replay(source.bodies))?;
+        let mut page = Self::load(
+            nav,
+            factory,
+            &Replay(source.bodies),
+            &mut super::FontOrchestrator::new(),
+        )?;
         // Initial scripts ran against the original document, in the original
         // node order. The saved arena is authoritative, including detached nodes.
         if let Some(js) = &mut page.script {

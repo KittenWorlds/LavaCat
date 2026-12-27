@@ -96,7 +96,14 @@ pub(crate) enum AssetInfo {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ResourceLane {
     pub requests: IpcSender<ResourceQuery>,
-    pub responses: IpcReceiver<Option<IpcSharedMemory>>,
+    pub responses: IpcReceiver<Option<ResourceData>>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ResourceData {
+    pub bytes: IpcSharedMemory,
+    // One of at most 32 browser-owned candidates for this Open, or zero.
+    pub font_bit: u32,
 }
 
 /// Fetch §2.2.5. Each variant implies an anonymous GET for that destination.
@@ -259,6 +266,7 @@ pub struct PageEffects {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct PageReply {
+    pub registered_fonts: u32,
     pub frame: Option<Published>,
     pub effects: PageEffects,
 }
@@ -289,7 +297,7 @@ pub(crate) const REQUIRED: &[&str] = &[
     "dom-ir-v2",
     "layout-ir-v2",
     "page-v1",
-    "resource-broker-v1",
+    "resource-broker-v2",
     "recovery-v1",
     "background-v1",
 ];

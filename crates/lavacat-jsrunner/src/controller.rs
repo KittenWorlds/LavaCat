@@ -443,11 +443,22 @@ pub struct PageUpdate {
 
 impl RunnerController {
     fn page_request(&mut self, request: Request) -> Result<PageUpdate, RunnerError> {
+        self.commit_page(request, None)
+    }
+
+    fn commit_page(
+        &mut self,
+        request: Request,
+        load: Option<&broker::Load>,
+    ) -> Result<PageUpdate, RunnerError> {
         let Response::Page(reply) = self.request(request)? else {
             self.stop();
             return Err(error("expected page update"));
         };
         let frame = reply.frame.map(|f| self.accept_frame(f)).transpose()?;
+        if let Some(load) = load {
+            load.registered_fonts(reply.registered_fonts);
+        }
         Ok(PageUpdate {
             frame,
             effects: reply.effects,
@@ -472,11 +483,14 @@ impl RunnerController {
         {
             return Err(error("navigation exceeds budget"));
         }
-        let (scope, resources) = broker.begin(self.timeout)?;
-        let update = self.page_request(Request::Open {
-            navigation,
-            resources,
-        })?;
+        let (scope, resources) = broker.begin(self.timeout, &navigation.base_url)?;
+        let update = self.commit_page(
+            Request::Open {
+                navigation,
+                resources,
+            },
+            Some(&scope),
+        )?;
         drop(scope);
         self.checkpoint = None;
         self.viewport = None;

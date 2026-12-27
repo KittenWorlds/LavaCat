@@ -210,6 +210,14 @@ impl Url {
             && self.inner.password().is_none()
     }
 
+    /// WHATWG URL §4.7 的 HTTP(S) tuple origin，序列化时归一化主机和默认端口。
+    /// 拒绝非网络来源与 URL 凭据，避免将不透明来源合并在同一缓存分区。
+    #[must_use]
+    pub fn anonymous_http_origin(&self) -> Option<String> {
+        self.is_anonymous_http()
+            .then(|| self.inner.origin().ascii_serialization())
+    }
+
     /// 序列化后的完整 URL 字符串。
     pub fn as_str(&self) -> &str {
         self.inner.as_str()

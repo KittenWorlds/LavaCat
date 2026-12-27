@@ -82,7 +82,9 @@ tools/acceptance/
 | #26 | `/budget.html` → 超限文档 | 子资源失败仅跳过该项，页面内脚本仍可用。超限文档显示“响应体超出预算” | `/stats` 中 `/budget/large.css`、`/budget/large.js`、`/budget/large.html` 各一次 |
 | K4-1 | `/font` | 两行字形明显不同 | 截图目测 |
 | K4-2 | `/font404` | 两行字形相同（系统回退），无豆腐块 | 截图目测 |
-| K4-3 | `/font` 二次导航 | 不重新抓取字体 | `/stats` 无新增 `space-mono.ttf` |
+| K4-3 | `/font` → F5 → `/font404` → F5 → `/font` | 同源跨进程复用有效字体，失败时重试 | 新会话的 `/stats` 中 `space-mono.ttf` 一次、`missing.ttf` 两次 |
+| K4-4 | `/font-policy.html` → F5 | 正常字体复用，损坏字体和禁止缓存的字体均重试 | 新会话中 `space-mono.ttf` 一次、`broken.ttf` 和 `no-store.ttf` 各两次 |
+| K4-5 | `/font` → `/font-fill.html` → `/font` → F5 | 填满 32 项后淘汰旧字体，再次打开仅重抓一次 | `slot-0.ttf` 至 `slot-31.ttf` 各一次，`space-mono.ttf` 共两次 |
 | K1-1 | `/core/` | 滚轮 / PageUp/PageDown / Home/End 滚动；链接导航；后退前进 | 键盘 + 截图 |
 | K1-2 | `/links/*` | 单次点击链接导航；图片与链接同排 | 点击 + 标题变化 |
 | K1-3 | `/core/` `/legacy/t3/selection.html` | 拖拽选区高亮、`Ctrl+C` 进系统剪贴板、块边界插换行 | 截图 + 读剪贴板 |
@@ -126,15 +128,27 @@ URL + 会话缓存查询，未命中起后台抓取线程，就绪后经 `Favico
 历史轮次页面（`/legacy/...`）的判据写在各页面末尾或对应轮次文档
 （`docs/plans/`）中；这些页面在当年验收通过后原样迁入，改动需同步更新本文档。
 
+## Linux 窗口字体回归（K4-3 至 K4-5）
+
+安装 Xvfb、xauth、xdotool、Mesa Vulkan 软件驱动和中文字体，
+按上面的命令分别构建两套 JsRunner，然后在仓库根目录运行以下命令。
+脚本自行启动仅监听回环地址的验收站（默认端口 18473，可用 PORT 覆盖），
+通过窗口地址栏导航，用 F5 刷新，检查请求次数并清理进程。
+
+```bash
+cargo build --locked -p lavacat-chrome --no-default-features --features window --bin lavacat
+xvfb-run -a -s "-screen 0 1280x960x24 -nolisten tcp" python3 tools/acceptance/font-window.py target/debug/lavacat
+```
+
 ## 已知缺陷 / 偏差（验收时不要误判为新问题）
 
 1. **302 后相对链接基准缺陷——已在批次 1 修复（chrome 0.1.31）**：
    `History::replace_current` 在页面安装时把当前条目与地址栏原地改写为
    最终 URL（WHATWG 会话历史语义），相对链接解析基准随之落在落点。
    `/redir` 现用于回归该修复：落点页点相对链接应到 `/landing/dir/sub.html`。
-2. **@font-face 注册表是会话级**：后一页对**同名 family** 的 src 404 时会沿用
-   前一页已注册的字体。`/font404` 故意用不同 family 名，就是为了让这条偏差
-   不干扰「404 → 系统回退」的判定。
+2. **每个页面有独立的 @font-face 注册表**。浏览器按文档源和字体 URL
+   复用已确认注册的字节，不在页面间传递 family。新会话需重新启动窗口，
+   `/reset` 仅清空验收站计数，不清空浏览器缓存。
 3. **地址栏持焦时页面不响应键盘滚动**：点击页面让地址栏失焦后才吃 PageDown/End
    （这是既有交互语义，不是回归）。
 4. **CUA 连续两次同点等于双击**：第一跳后第二下会落在新页同坐标的链接上，

@@ -93,7 +93,12 @@
 
 <div class="item">
   <h3><a href="/font404">/font404</a> — @font-face 404（不同 family 名）</h3>
-  <p>两行同字体（系统回退）；无豆腐块、不报错。刻意用不同 family 名，避免命中会话级注册表。</p>
+  <p>两行同字体（系统回退），无豆腐块、不报错。按 F5 后，缺失字体应重试。</p>
+</div>
+
+<div class="item">
+  <h3><a href="/font-policy.html">字体缓存和重试</a> · <a href="/font-fill.html">缓存淘汰</a></h3>
+  <p>刷新后只复用注册成功的普通字体。填满 32 个缓存位置后，重新打开 /font 应再次下载原字体。</p>
 </div>
 
 <div class="item">

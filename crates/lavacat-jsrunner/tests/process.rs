@@ -746,3 +746,71 @@ fn browser_issues_anonymous_typed_resources_only_during_open() {
         );
     }
 }
+
+#[test]
+fn only_registered_fonts_survive_navigation_within_one_document_origin() {
+    use lavacat_jsrunner::ResourceBroker;
+    use lavacat_network::{NetworkError, NetworkFetcher, Request, Response};
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Fonts(Mutex<BTreeMap<String, usize>>);
+    impl NetworkFetcher for Fonts {
+        fn fetch(&self, req: &Request) -> Result<Response, NetworkError> {
+            let name = req.url.rsplit('/').next().unwrap();
+            *self.0.lock().unwrap().entry(name.into()).or_default() += 1;
+            let mut response = Response {
+                final_url: req.url.clone(),
+                status: 200,
+                headers: vec![],
+                body: include_bytes!("../../lavacat-text/tests/data/SpaceMono-Regular.ttf")
+                    .to_vec(),
+            };
+            match name {
+                "missing.ttf" => response.status = 404,
+                "broken.ttf" => response.body = b"not an sfnt".to_vec(),
+                "private.ttf" => response
+                    .headers
+                    .push(("Cache-Control".into(), "no-store".into())),
+                "valid.ttf" => (),
+                _ => return Err(NetworkError::Transport),
+            }
+            Ok(response)
+        }
+    }
+
+    let transport = Arc::new(Fonts::default());
+    let broker = ResourceBroker::with_fetcher(transport.clone()).unwrap();
+    let html = r#"
+      <style>
+        @font-face { font-family: A; src: url(https://example.test/valid.ttf) }
+        @font-face { font-family: B; src: url(https://example.test/broken.ttf) }
+        @font-face { font-family: C; src: url(https://example.test/missing.ttf) }
+        @font-face { font-family: D; src: url(https://example.test/private.ttf) }
+        p { font-family: A }
+      </style><p>LavaCat 012345</p>"#;
+    for (index, (engine, page)) in [
+        (executable(), "https://example.test/one"),
+        (
+            env!("CARGO_BIN_EXE_lavacat-jsrunner-boa"),
+            "https://example.test:443/two",
+        ),
+        (executable(), "https://other.test/three"),
+        (executable(), "https://example.test/four"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut runner = RunnerController::spawn(engine, Duration::from_secs(10)).unwrap();
+        let mut navigation = nav(html);
+        navigation.base_url = page.to_owned();
+        let opened = runner.open_page_with_broker(navigation, &broker).unwrap();
+        assert!(text(&opened.frame.unwrap()).contains("LavaCat"));
+        let hits = transport.0.lock().unwrap();
+        assert_eq!(hits["valid.ttf"], [1, 1, 2, 2][index]);
+        for name in ["broken.ttf", "missing.ttf", "private.ttf"] {
+            assert_eq!(hits[name], index + 1, "{name}");
+        }
+    }
+}

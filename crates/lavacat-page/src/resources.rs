@@ -562,6 +562,12 @@ impl FontOrchestrator {
         &self.registry
     }
 
+    /// CSS Fonts §4：本页是否已将此 URL 的字体成功注册到整形器的字体集合。
+    #[must_use]
+    pub fn registered(&self, url: &str) -> bool {
+        self.fetched.contains(url)
+    }
+
     /// 收集阶段（主线程，页面装配后）：从解析后的作者样式表收集 `@font-face`
     /// 的 `url()` 源（[CSS Fonts 4 §4](https://drafts.csswg.org/css-fonts-4/#font-face-rule)
     /// 简化档）。

@@ -4,8 +4,7 @@
 <meta charset="utf-8">
 <title>404 字体页</title>
 <style>
-/* 故意用与 font-face.html 不同的 family 名：同名会命中会话级注册表，
-   看到上一页已注册的字体，掩盖「404 → 回退系统字体」的判定。 */
+/* 缺失字体每次导航都应重试并回退，不继承上一页已注册的 family。 */
 @font-face { font-family: "Missing Mono Test"; src: url("/font/missing.ttf"); }
 .mono { font-family: "Missing Mono Test"; font-size: 34px; }
 .sys { font-family: serif; font-size: 34px; }

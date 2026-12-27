@@ -74,7 +74,7 @@ jobs:
             libxrandr-dev libdbus-1-dev libdrm-dev libgbm-dev \
             libegl1-mesa-dev libgles2-mesa-dev libfontconfig1-dev \
             vulkan-tools libvulkan-dev \
-            fonts-noto-cjk
+            fonts-noto-cjk xvfb xauth xdotool mesa-vulkan-drivers libxkbcommon-x11-0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
@@ -119,6 +119,18 @@ jobs:
             echo 'The release window must not link a JS engine'
             exit 1
           fi
+
+      - name: Verify font reuse, retry and eviction in the native window
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          cargo build --locked -p lavacat-chrome --no-default-features --features window --bin lavacat
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/lavacat-xdg"
+          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          test -f "$VK_DRIVER_FILES"
+          xvfb-run -a -s "-screen 0 1280x960x24 -nolisten tcp" python3 tools/acceptance/font-window.py target/debug/lavacat
 
   # ---------- 依赖安全 / 许可证门禁（cargo-deny）----------
   deny:

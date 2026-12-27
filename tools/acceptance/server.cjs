@@ -173,10 +173,20 @@ http
       );
       return;
     }
-    if (decoded === "/font/space-mono.ttf") {
-      // 测试字体来自 text 层已入库的 OFL 字体，不在本目录复制一份
-      sendFile(res, join(REPO, "crates/lavacat-text/tests/data/SpaceMono-Regular.ttf"));
-      return;
+    if (decoded === "/font/fill.css") {
+      // 32 个不同的 URL 和 family，复用同一份入库的 OFL 字体。
+      const rules = Array.from({ length: 32 }, (_, i) =>
+        `@font-face { font-family: Slot${i}; src: url("/font/slot-${i}.ttf"); }`
+      );
+      return send(res, 200, { "Content-Type": "text/css" }, rules.join("\n"));
+    }
+    if (decoded === "/font/broken.ttf") {
+      return send(res, 200, { "Content-Type": "font/ttf" }, "invalid font data");
+    }
+    if (decoded === "/font/space-mono.ttf" || decoded === "/font/no-store.ttf" ||
+        /^\/font\/slot-(?:[0-9]|[12][0-9]|3[01])\.ttf$/.test(decoded)) {
+      const policy = decoded === "/font/no-store.ttf" ? { "Cache-Control": "no-store" } : {};
+      return sendFile(res, join(REPO, "crates/lavacat-text/tests/data/SpaceMono-Regular.ttf"), policy);
     }
     if (decoded === "/favicon.ico") {
       // K13 回落图标：与两态页 ① 的 link 图标同一份 16x16 橙色 ICO，
