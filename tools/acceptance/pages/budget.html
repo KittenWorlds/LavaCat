@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>页面响应预算</title>
+<link rel="stylesheet" href="/budget/large.css">
+<style>
+body { margin: 32px; max-width: 640px; font-family: sans-serif; color: #1e3148; }
+#result { color: #126455; }
+</style>
+<h1>页面响应预算</h1>
+<p>外部样式表和脚本都超过 10 MiB。此页应能正常阅读，下方应显示“页面内脚本正常”。</p>
+<p id="result">等待页面内脚本</p>
+<script src="/budget/large.js"></script>
+<script>document.getElementById("result").textContent = "页面内脚本正常";</script>
+<p><a href="/budget/large.html">打开超限文档</a>，应显示“响应体超出预算”。返回后本页仍可使用。</p>
+</html>

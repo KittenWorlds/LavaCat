@@ -148,6 +148,10 @@ http
       send(res, 200, { "Content-Type": "text/plain; charset=utf-8" }, "reset");
       return;
     }
+    if (["/budget/large.css", "/budget/large.js", "/budget/large.html"].includes(decoded)) {
+      // 声明超过 10 MiB，随即关闭；预检应先报告超限，不能等到截断错误。
+      return send(res, 200, { "Content-Length": 10 * 1024 * 1024 + 1, Connection: "close" }, "");
+    }
     if (decoded === "/gbk") {
       // GBK 页面字节：由 gbk-page.src.html 经 iconv 预生成（见 README）
       const hex = readFileSync(join(PAGES, "batch1/k3/gbk-page.hex"), "utf8").trim();

@@ -78,6 +78,7 @@ tools/acceptance/
 | K3-2 | `/redir` | 落点 `/landing/dir/page.html`；相对图片按落点解析 | `/stats` 含 `/landing/dir/dot.png` |
 | K3-3 | `/redir` → 点相对链接 | 应到 `/landing/dir/sub.html` | `/stats` 记录该路径 |
 | K3-4 | `/cached` 导航两次 | 第二次不回服务器 | `/stats` 的 `/cached` 仍为 1 |
+| #26 | `/budget.html` → 超限文档 | 子资源失败仅跳过该项，页面内脚本仍可用。超限文档显示“响应体超出预算” | `/stats` 中 `/budget/large.css`、`/budget/large.js`、`/budget/large.html` 各一次 |
 | K4-1 | `/font` | 两行字形明显不同 | 截图目测 |
 | K4-2 | `/font404` | 两行字形相同（系统回退），无豆腐块 | 截图目测 |
 | K4-3 | `/font` 二次导航 | 不重新抓取字体 | `/stats` 无新增 `space-mono.ttf` |

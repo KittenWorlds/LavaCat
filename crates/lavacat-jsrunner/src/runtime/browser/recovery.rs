@@ -55,7 +55,11 @@ impl<F> Recorder<F> {
 
 impl<F: NetworkFetcher> NetworkFetcher for Recorder<F> {
     fn fetch(&self, req: &Request) -> Result<Response, NetworkError> {
-        let response = self.inner.fetch(req)?;
+        self.fetch_bounded(req, usize::MAX)
+    }
+
+    fn fetch_bounded(&self, req: &Request, limit: usize) -> Result<Response, NetworkError> {
+        let response = self.inner.fetch_bounded(req, limit)?;
         if (200..300).contains(&response.status)
             && let Ok(mut slot) = self.recorded.lock()
             && let Some(records) = slot.as_mut()
@@ -82,9 +86,16 @@ impl<F: NetworkFetcher> NetworkFetcher for Recorder<F> {
 struct Replay(BTreeMap<String, Vec<u8>>);
 impl NetworkFetcher for Replay {
     fn fetch(&self, req: &Request) -> Result<Response, NetworkError> {
-        let body = self.0.get(&req.url).ok_or(NetworkError::Transport)?.clone();
+        self.fetch_bounded(req, usize::MAX)
+    }
+
+    fn fetch_bounded(&self, req: &Request, limit: usize) -> Result<Response, NetworkError> {
+        let body = self.0.get(&req.url).ok_or(NetworkError::Transport)?;
+        if body.len() > limit {
+            return Err(NetworkError::TooLarge);
+        }
         Ok(Response {
-            body,
+            body: body.clone(),
             status: 200,
             headers: Vec::new(),
             final_url: req.url.clone(),
@@ -218,5 +229,44 @@ impl Browser {
             page.media_state.insert(task.node, task);
         }
         Ok(page)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lavacat_network::Method;
+
+    #[test]
+    fn recording_and_restoration_preserve_the_consumers_limit() {
+        let request = Request {
+            url: "https://page.test/data".into(),
+            method: Method::Get,
+            headers: Vec::new(),
+        };
+        let original = Replay(BTreeMap::from([(request.url.clone(), b"body".to_vec())]));
+        let recorder = Recorder::new(original);
+        assert_eq!(
+            recorder.fetch_bounded(&request, 3),
+            Err(NetworkError::TooLarge)
+        );
+        assert!(
+            recorder
+                .recorded
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .values
+                .is_empty()
+        );
+        let response = recorder.fetch_bounded(&request, 4).unwrap();
+        assert_eq!(response.body, b"body");
+        let replay = Replay(recorder.recorded.into_inner().unwrap().unwrap().values);
+        assert_eq!(
+            replay.fetch_bounded(&request, 0),
+            Err(NetworkError::TooLarge)
+        );
+        assert_eq!(replay.fetch_bounded(&request, 4).unwrap(), response);
     }
 }

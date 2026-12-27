@@ -76,6 +76,19 @@ pub trait NetworkFetcher: Send + Sync {
     /// URL 非法、连接失败或超时时返回 [`NetworkError`]。
     fn fetch(&self, request: &Request) -> Result<Response, NetworkError>;
 
+    /// Fetch §2.2.4 增量读取响应体，最多接受 `limit` 字节。超过限制时
+    /// 返回 [`NetworkError::TooLarge`]，不得返回截断的成功响应。
+    ///
+    /// 默认实现仅供已持有完整字节的内存后端。网络后端必须在读取时限制
+    /// 字节，装饰器必须将限制传给内层，以免在判定前分配整份响应。
+    fn fetch_bounded(&self, request: &Request, limit: usize) -> Result<Response, NetworkError> {
+        let response = self.fetch(request)?;
+        if response.body.len() > limit {
+            return Err(NetworkError::TooLarge);
+        }
+        Ok(response)
+    }
+
     /// Read a bounded single byte range (RFC 9110 §14). Backends must enforce
     /// the limit while reading. An unbounded `fetch` is never a safe fallback.
     #[cfg(feature = "range")]
@@ -98,6 +111,9 @@ pub enum NetworkError {
     Transport,
     /// 超过超时限制。
     Timeout,
+    /// 响应体超过调用方预算或无法为它分配缓冲区。
+    #[cfg(feature = "fetch")]
+    TooLarge,
 }
 
 /// WHATWG URL 的最小自有封装（`url` crate 的类型不外泄，AGENTS.md 硬规则）。
@@ -220,22 +236,18 @@ fn redirect_policy() -> reqwest::redirect::Policy {
 #[derive(Debug)]
 pub struct ReqwestFetcher {
     client: reqwest::blocking::Client,
+    timeout: Duration,
 }
 
 #[cfg(feature = "fetch")]
 impl ReqwestFetcher {
-    /// 创建使用 reqwest 默认配置（无超时限制）的抓取器。
+    /// 创建使用 reqwest 默认超时（30 秒）的抓取器。
     ///
     /// # Errors
     ///
     /// reqwest client 初始化失败（TLS 后端不可用等）时返回 [`NetworkError::Transport`]。
     pub fn new() -> Result<Self, NetworkError> {
-        Ok(Self {
-            client: reqwest::blocking::Client::builder()
-                .redirect(redirect_policy())
-                .build()
-                .map_err(transport_from_builder)?,
-        })
+        Self::with_timeout(Duration::from_secs(30))
     }
 
     /// 创建带整请求超时的抓取器。
@@ -245,6 +257,7 @@ impl ReqwestFetcher {
     /// reqwest client 初始化失败时返回 [`NetworkError::Transport`]。
     pub fn with_timeout(timeout: Duration) -> Result<Self, NetworkError> {
         Ok(Self {
+            timeout,
             client: reqwest::blocking::Client::builder()
                 .redirect(redirect_policy())
                 .timeout(timeout)
@@ -266,6 +279,10 @@ impl NetworkFetcher for ReqwestFetcher {
     }
 
     fn fetch(&self, request: &Request) -> Result<Response, NetworkError> {
+        self.fetch_bounded(request, usize::MAX)
+    }
+
+    fn fetch_bounded(&self, request: &Request, limit: usize) -> Result<Response, NetworkError> {
         // URL 先自行解析：区分 InvalidUrl 与传输错误；
         // url crate 能解析任意协议，支持的协议在这里限定
         let url = reqwest::Url::parse(&request.url).map_err(|_| NetworkError::InvalidUrl)?;
@@ -280,7 +297,11 @@ impl NetworkFetcher for ReqwestFetcher {
         for (name, value) in &request.headers {
             builder = builder.header(name.as_str(), value.as_str());
         }
-        let response = builder.send().map_err(map_request_error)?;
+        // 请求级 deadline 覆盖整个响应，避免每次阻塞 read 都重新计时。
+        let response = builder
+            .timeout(self.timeout)
+            .send()
+            .map_err(map_request_error)?;
 
         let status = response.status().as_u16();
         let headers = response
@@ -293,9 +314,8 @@ impl NetworkFetcher for ReqwestFetcher {
                 )
             })
             .collect();
-        // 最终 URL 在消费响应体前取出（bytes() 会消费 Response）
         let final_url = response.url().as_str().to_owned();
-        let body = response.bytes().map_err(map_request_error)?.to_vec();
+        let body = read_body(response, limit)?;
 
         Ok(Response {
             status,
@@ -303,6 +323,49 @@ impl NetworkFetcher for ReqwestFetcher {
             body,
             final_url,
         })
+    }
+}
+
+/// Fetch §2.2.4 / RFC 9110 §8.6：依据已知长度可提前拒绝，但实际读取
+/// 仍计数（分块传输、未知长度）。只额外探测一个字节以区分恰好满额和超限。
+#[cfg(feature = "fetch")]
+fn read_body(
+    mut response: reqwest::blocking::Response,
+    limit: usize,
+) -> Result<Vec<u8>, NetworkError> {
+    use std::io::Read;
+
+    if response
+        .content_length()
+        .is_some_and(|len| len > limit as u64)
+    {
+        return Err(NetworkError::TooLarge);
+    }
+    let mut body = Vec::new();
+    let mut chunk = [0; 16 * 1024];
+    loop {
+        let left = limit - body.len();
+        let count = chunk.len().min(left.saturating_add(1));
+        let n = response.read(&mut chunk[..count]).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::TimedOut
+                || error
+                    .get_ref()
+                    .and_then(|e| e.downcast_ref::<reqwest::Error>())
+                    .is_some_and(reqwest::Error::is_timeout)
+            {
+                NetworkError::Timeout
+            } else {
+                NetworkError::Transport
+            }
+        })?;
+        if n == 0 {
+            return Ok(body);
+        }
+        if n > left {
+            return Err(NetworkError::TooLarge);
+        }
+        body.try_reserve(n).map_err(|_| NetworkError::TooLarge)?;
+        body.extend_from_slice(&chunk[..n]);
     }
 }
 
@@ -515,6 +578,101 @@ mod tests {
 
     fn fetcher() -> ReqwestFetcher {
         ReqwestFetcher::new().expect("fetcher")
+    }
+
+    #[test]
+    fn bounded_get_checks_actual_body_and_never_returns_a_prefix() {
+        let client = fetcher();
+        type BodyCase<'a> = (&'a [u8], usize, Result<&'a [u8], NetworkError>);
+        let cases: &[BodyCase<'_>] = &[
+            (b"Content-Length: 0\r\n\r\n", 0, Ok(b"")),
+            (b"Content-Length: 3\r\n\r\nabc", 3, Ok(b"abc")),
+            (
+                b"Content-Length: 4\r\n\r\nabc",
+                4,
+                Err(NetworkError::Transport),
+            ),
+            (
+                b"Connection: close\r\n\r\nabc",
+                2,
+                Err(NetworkError::TooLarge),
+            ),
+            (
+                b"Transfer-Encoding: chunked\r\n\r\n1\r\na\r\n2\r\nbc\r\n0\r\n\r\n",
+                3,
+                Ok(b"abc"),
+            ),
+            // No terminating chunk. The first excess byte must stop the read.
+            (
+                b"Transfer-Encoding: chunked\r\n\r\n2\r\nab\r\n1\r\nc\r\n",
+                2,
+                Err(NetworkError::TooLarge),
+            ),
+        ];
+        for &(wire, limit, expected) in cases {
+            let bytes = [b"HTTP/1.1 200 OK\r\n".as_slice(), wire].concat();
+            let server = test_loopback::Server::start(1, move |_, _| bytes.clone());
+            let request = Request {
+                url: server.base().into(),
+                method: Method::Get,
+                headers: vec![],
+            };
+            let result = client.fetch_bounded(&request, limit);
+            assert_eq!(
+                result.as_ref().map(|r| r.body.as_slice()).map_err(|e| *e),
+                expected
+            );
+            server.join();
+        }
+    }
+
+    #[test]
+    fn head_does_not_charge_the_get_representation_size() {
+        let server = test_loopback::Server::start(1, |_, _| {
+            b"HTTP/1.1 200 OK\r\nContent-Length: 123456\r\n\r\n".to_vec()
+        });
+        let request = Request {
+            url: server.base().into(),
+            method: Method::Head,
+            headers: vec![],
+        };
+        assert!(
+            fetcher()
+                .fetch_bounded(&request, 0)
+                .unwrap()
+                .body
+                .is_empty()
+        );
+        server.join();
+    }
+
+    #[test]
+    fn bounded_read_keeps_the_request_deadline_after_headers() {
+        use std::io::Write;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let request = Request {
+            url: format!("http://{}/", listener.local_addr().unwrap()),
+            method: Method::Get,
+            headers: vec![],
+        };
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut data = [0; 1024];
+            assert!(stream.read(&mut data).unwrap() > 0);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n")
+                .unwrap();
+            for _ in 0..20 {
+                std::thread::sleep(Duration::from_millis(30));
+                if stream.write_all(b"x").is_err() {
+                    break;
+                }
+            }
+        });
+        let client = ReqwestFetcher::with_timeout(Duration::from_millis(200)).unwrap();
+        let result = client.fetch_bounded(&request, 20);
+        worker.join().unwrap();
+        assert_eq!(result, Err(NetworkError::Timeout));
     }
 
     #[test]

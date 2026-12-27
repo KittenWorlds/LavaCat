@@ -82,6 +82,16 @@ struct CacheEntry {
     last_used: u64,
 }
 
+impl CacheEntry {
+    // 同一 URL 可用于不同资源。命中和 304 复用均在克隆字节前检查本次预算。
+    fn copy_within(&self, limit: usize) -> Result<Response, NetworkError> {
+        if self.response.body.len() > limit {
+            return Err(NetworkError::TooLarge);
+        }
+        Ok(self.response.clone())
+    }
+}
+
 impl<F: NetworkFetcher> CachedFetcher<F> {
     /// 创建缓存装饰器。
     pub fn new(inner: F) -> Self {
@@ -146,13 +156,17 @@ impl<F: NetworkFetcher> NetworkFetcher for CachedFetcher<F> {
     }
 
     fn fetch(&self, request: &Request) -> Result<Response, NetworkError> {
+        self.fetch_bounded(request, usize::MAX)
+    }
+
+    fn fetch_bounded(&self, request: &Request, limit: usize) -> Result<Response, NetworkError> {
         // RFC 9111 §3.3: the whole-response cache cannot assemble byte ranges.
         if request
             .headers
             .iter()
             .any(|(key, _)| key.eq_ignore_ascii_case("range"))
         {
-            return self.inner.fetch(request);
+            return self.inner.fetch_bounded(request, limit);
         }
         let key = (request.method, request.url.clone());
         // 决策阶段持锁、网络阶段不持锁：抓取可能阻塞整请求时长，
@@ -171,7 +185,7 @@ impl<F: NetworkFetcher> NetworkFetcher for CachedFetcher<F> {
                             .is_some_and(|age| entry.stored_at.elapsed() < age)
                     {
                         entry.last_used = stamp;
-                        Action::Serve(entry.response.clone())
+                        Action::Serve(entry.copy_within(limit)?)
                     } else if entry.etag.is_some() || entry.last_modified.is_some() {
                         // 过期（或 no-cache）且可再验证
                         entry.last_used = stamp;
@@ -190,7 +204,7 @@ impl<F: NetworkFetcher> NetworkFetcher for CachedFetcher<F> {
         match action {
             Action::Serve(response) => Ok(response),
             Action::Miss => {
-                let response = self.inner.fetch(request)?;
+                let response = self.inner.fetch_bounded(request, limit)?;
                 self.store(&key, request, &response);
                 Ok(response)
             }
@@ -207,7 +221,7 @@ impl<F: NetworkFetcher> NetworkFetcher for CachedFetcher<F> {
                         .headers
                         .push(("If-Modified-Since".to_owned(), since));
                 }
-                let response = self.inner.fetch(&conditional)?;
+                let response = self.inner.fetch_bounded(&conditional, limit)?;
                 if response.status == 304 {
                     let mut state = self.lock()?;
                     state.clock += 1;
@@ -215,12 +229,12 @@ impl<F: NetworkFetcher> NetworkFetcher for CachedFetcher<F> {
                     match state.entries.get_mut(&key) {
                         Some(entry) => {
                             refresh_entry(entry, &response, stamp);
-                            Ok(entry.response.clone())
+                            entry.copy_within(limit)
                         }
                         // 条目在再验证期间被并发逐出：304 无体可用，重新整抓
                         None => {
                             drop(state);
-                            let response = self.inner.fetch(request)?;
+                            let response = self.inner.fetch_bounded(request, limit)?;
                             self.store(&key, request, &response);
                             Ok(response)
                         }
@@ -420,6 +434,51 @@ mod tests {
                 headers: vec![("User-Agent".to_owned(), ua.to_owned())],
             })
             .expect("fetch")
+    }
+
+    #[test]
+    fn each_consumer_has_its_own_budget_on_fresh_and_revalidated_hits() {
+        let server = Server::start(2, |index, _| {
+            if index == 0 {
+                respond(
+                    200,
+                    "OK",
+                    &[("ETag", "\"v1\""), ("Cache-Control", "no-cache")],
+                    b"body",
+                )
+            } else {
+                respond(304, "Not Modified", &[("Cache-Control", "max-age=60")], b"")
+            }
+        });
+        let client = fetcher();
+        let req = Request {
+            url: server.base().into(),
+            method: Method::Get,
+            headers: vec![],
+        };
+        assert_eq!(client.fetch_bounded(&req, 4).unwrap().body, b"body");
+        assert_eq!(client.fetch_bounded(&req, 3), Err(NetworkError::TooLarge));
+        assert_eq!(client.fetch_bounded(&req, 0), Err(NetworkError::TooLarge));
+        assert_eq!(client.fetch_bounded(&req, 4).unwrap().body, b"body");
+        assert_eq!(server.requests().len(), 2);
+        server.join();
+    }
+
+    #[test]
+    fn a_bounded_miss_never_caches_a_truncated_response() {
+        let server = Server::start(2, |index, _| {
+            let body: &[u8] = if index == 0 { b"oversize" } else { b"ok" };
+            respond(200, "OK", &[("Cache-Control", "max-age=60")], body)
+        });
+        let client = fetcher();
+        let req = Request {
+            url: server.base().into(),
+            method: Method::Get,
+            headers: vec![],
+        };
+        assert_eq!(client.fetch_bounded(&req, 2), Err(NetworkError::TooLarge));
+        assert_eq!(client.fetch_bounded(&req, 2).unwrap().body, b"ok");
+        server.join();
     }
 
     /// 首次未命中走网络；新鲜度内二次请求命中缓存（服务器只收到一次请求）。

@@ -42,8 +42,8 @@ use lavacat_text::{FontFaceDescriptor, FontRegistry, FontStyle};
 const MAX_CONCURRENT_FETCHES: usize = 8;
 
 /// 响应体字节预算（不可信输入防线：巨响应/解压炸弹的分配失败是 abort，
-/// 渲染隔离的 panic 兜底兜不住）。预算放编排层，`NetworkFetcher` trait 与
-/// network crate 不动；超预算按既有降级语义处理（等同抓取失败，跳过资源）。
+/// 渲染隔离的 panic 兜底兜不住）。编排层按资源类型指定上限，传输层
+/// 在读取期间执行；超预算时跳过子资源，主文档显示错误。
 ///
 /// 文档与样式表是文本，10 MB 已远超真实页面（Chromium 同量级）；图片按
 /// 压缩字节 50 MB 上限——解压后的像素尺寸另由 lavacat-paint 的解码预检
@@ -278,7 +278,7 @@ pub fn fetch_main(fetcher: &dyn NetworkFetcher, url: &str) -> Result<(String, St
         )],
     };
     let response = fetcher
-        .fetch(&request)
+        .fetch_bounded(&request, MAX_DOCUMENT_BODY_BYTES)
         .map_err(|error| load_error_text(&error).to_owned())?;
     if !(200..300).contains(&response.status) {
         return Err(format!("HTTP {}", response.status));
@@ -300,6 +300,7 @@ fn load_error_text(error: &NetworkError) -> &'static str {
         NetworkError::InvalidUrl => "无效的地址",
         NetworkError::Timeout => "请求超时",
         NetworkError::Transport => "网络错误",
+        NetworkError::TooLarge => "响应体超出预算",
     }
 }
 
@@ -848,7 +849,7 @@ fn fetch_ok(
     request: &Request,
     max_body_bytes: usize,
 ) -> Option<Vec<u8>> {
-    match fetcher.fetch(request) {
+    match fetcher.fetch_bounded(request, max_body_bytes) {
         Ok(response) if (200..300).contains(&response.status) => {
             if response.body.len() > max_body_bytes {
                 None
@@ -856,8 +857,7 @@ fn fetch_ok(
                 Some(response.body)
             }
         }
-        Ok(_) => None,
-        Err(NetworkError::InvalidUrl | NetworkError::Transport | NetworkError::Timeout) => None,
+        Ok(_) | Err(_) => None,
     }
 }
 
@@ -926,6 +926,31 @@ mod tests {
     }
 
     #[test]
+    fn navigation_rejects_an_oversized_body_before_waiting_for_payload() {
+        use lavacat_network::{CachedFetcher, ReqwestFetcher};
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            let (mut socket, _) = server.accept().unwrap();
+            let mut data = [0; 1024];
+            assert!(socket.read(&mut data).unwrap() > 0);
+            // Close without sending the advertised body. Waiting for EOF would
+            // incorrectly report a transport failure instead of the limit.
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                MAX_DOCUMENT_BODY_BYTES + 1
+            )
+            .unwrap();
+        });
+        let fetcher = CachedFetcher::new(ReqwestFetcher::new().unwrap());
+        let result = fetch_main(&fetcher, &url);
+        worker.join().unwrap();
+        assert_eq!(result.unwrap_err(), "响应体超出预算");
+    }
+
+    #[test]
     fn navigation_owner_fetches_only_the_response_body() {
         let fetcher = MockFetcher::new();
         let address = "https://example.test/start";
@@ -936,6 +961,50 @@ mod tests {
             (html.into(), address.into())
         );
         assert_eq!(*fetcher.hits.lock().unwrap(), [address]);
+    }
+
+    #[test]
+    fn every_resource_kind_passes_its_limit_to_the_transport() {
+        struct Probe(Mutex<BTreeMap<String, usize>>);
+        impl NetworkFetcher for Probe {
+            fn fetch(&self, _: &Request) -> Result<lavacat_network::Response, NetworkError> {
+                panic!("page fetches must specify a limit");
+            }
+
+            fn fetch_bounded(
+                &self,
+                request: &Request,
+                limit: usize,
+            ) -> Result<lavacat_network::Response, NetworkError> {
+                self.0.lock().unwrap().insert(request.url.clone(), limit);
+                Err(NetworkError::TooLarge)
+            }
+        }
+
+        let probe = Probe(Mutex::default());
+        let base = "https://page.test/";
+        assert_eq!(fetch_main(&probe, base).unwrap_err(), "响应体超出预算");
+        let doc =
+            document("<link rel=stylesheet href=a.css><img src=a.png><script src=a.js></script>");
+        let _ = fetch_subresources(&probe, base, &doc);
+        let font = font_request("https://page.test/a.ttf", "A", 400, FontStyle::Normal);
+        assert!(fetch_fonts(&probe, &[font]).is_empty());
+        assert!(fetch_favicon(&probe, "https://page.test/a.ico").is_none());
+        let limits = probe.0.into_inner().unwrap();
+        for (file, expected) in [
+            ("", MAX_DOCUMENT_BODY_BYTES),
+            ("a.css", MAX_STYLESHEET_BODY_BYTES),
+            ("a.png", MAX_IMAGE_BODY_BYTES),
+            ("a.js", MAX_SCRIPT_BODY_BYTES),
+            ("a.ttf", MAX_FONT_BODY_BYTES),
+            ("a.ico", MAX_FAVICON_BODY_BYTES),
+        ] {
+            assert_eq!(
+                limits.get(&format!("{base}{file}")),
+                Some(&expected),
+                "{file}"
+            );
+        }
     }
 
     fn document(html: &str) -> Document {

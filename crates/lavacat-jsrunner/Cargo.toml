@@ -1,6 +1,6 @@
 [package]
 name = "lavacat-jsrunner"
-version = "0.1.11"
+version = "0.1.12"
 description = "Isolated page processes and immutable shared layout frames"
 edition.workspace = true
 license.workspace = true
@@ -29,7 +29,7 @@ serde = { version = "1", features = ["derive"] }
 lavacat-page = { path = "../lavacat-page", version = "0.1.4", default-features = false, features = ["media"] }
 lavacat-html = { path = "../lavacat-html", version = "0.1.6", optional = true }
 lavacat-dom = { path = "../lavacat-dom", version = "0.1.10" }
-lavacat-network = { path = "../lavacat-network", version = "0.1.8", optional = true }
+lavacat-network = { path = "../lavacat-network", version = "0.1.9", optional = true }
 lavacat-css = { path = "../lavacat-css", version = "0.1.19", optional = true }
 lavacat-layout = { path = "../lavacat-layout", version = "0.1.30", optional = true }
 lavacat-text = { path = "../lavacat-text", version = "0.1.12" }
