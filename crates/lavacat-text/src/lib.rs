@@ -1345,6 +1345,30 @@ mod tests {
         }
     }
 
+    // UAX #29 dictionary scripts must keep UTF-8 cluster boundaries, including
+    // on hosts where only a subset of the fallback fonts is installed.
+    #[test]
+    fn dictionary_scripts_keep_source_clusters_and_font_ownership() {
+        let shaper = shaper();
+        for text in [
+            "LavaCat 中文分词",
+            "日本語の文章",
+            "ภาษาไทยทดสอบ",
+            "ខ្មែរសាកល្បង",
+            "မြန်မာဘာသာ",
+            "ພາສາລາວ",
+        ] {
+            let shaped = shaper.shape(text, &style(&["sans-serif"], 16.0)).unwrap();
+            assert!(!shaped.glyphs.is_empty());
+            assert!(shaped.width.is_finite() && shaped.height.is_finite());
+            for glyph in shaped.glyphs {
+                assert!((glyph.font as usize) < shaped.fonts.len());
+                assert!((glyph.cluster as usize) < text.len());
+                assert!(text.is_char_boundary(glyph.cluster as usize));
+            }
+        }
+    }
+
     // ===== @font-face 注册表（K4 Web 字体 T2）=====
 
     /// 读取 tests/data 下的测试字体字节（Space Mono，OFL，见目录 README）。

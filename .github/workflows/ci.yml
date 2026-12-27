@@ -78,6 +78,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
+      - name: Check dictionary segmentation during text shaping
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p lavacat-text --lib dictionary_scripts_keep_source_clusters_and_font_ownership -- --nocapture 2>&1 | tee segmentation.log
+          if grep -F 'No segmentation model for complex script' segmentation.log; then
+            exit 1
+          fi
       - name: Media clocks and bounded sources
         run: cargo test --locked -p lavacat-media --all-features
       - name: Exercise CPAL with an ALSA null device
