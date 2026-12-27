@@ -17,12 +17,13 @@
 ## 1. 可信边界（#26，P0）
 
 ### 模型与文档
-- [ ] 威胁模型、信任级、资产与攻击面写入 ADR
-- [ ] 写明非目标：站点隔离、完整 Chromium sandbox 策略、macOS 沙箱
+- [x] 威胁模型、信任级、资产与攻击面写入 ADR（`docs/decisions/2026-12-27-trust-boundary.md`）
+- [x] 写明非目标：站点隔离、完整 Chromium sandbox 策略、macOS 沙箱
 
 ### 沙箱与能力
 - [ ] Linux：seccomp-bpf 允许列表 + user / mount / pid / net namespace
-- [ ] Windows：AppContainer + Job object（内存、进程数、句柄 / CPU 时间）
+- [x] Windows：AppContainer + Job object（`lavacat-sandbox-native` 探针与提权 ACL 预配已落地，
+  实机强制验收待提权 `provision` 后复测；选型见 `docs/decisions/2026-12-27-sandbox-platform.md`）
 - [ ] 网络出口二选一并落地：受控代理或浏览器 broker 下发
 - [ ] 审计 `lavacat-page` 直接能力（网络、文件、环境变量、字体、剪贴板）
 - [ ] 沙箱不可用时拒绝加载不可信内容，不静默降级

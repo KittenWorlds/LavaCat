@@ -31,7 +31,7 @@ MusKitty 的**不造轮子**分支。MusKitty 从零手写浏览器核心模块�
 
 WebAuthn（#22）由 `lavacat-webauthn` 负责。禁止在生产缺设备时启用测试认证器。
 保持 `#![forbid(unsafe_code)]`，测试含 `cargo test -p lavacat-webauthn --all-features`。
-Windows FFI 限于非 facade 的 `lavacat-webauthn-native`，逐处 SAFETY 边界见 [平台 ADR](docs/decisions/2026-12-13-webauthn-platform.md)。
+Windows FFI 限于非 facade 的 `lavacat-webauthn-native` 与 `lavacat-sandbox-native`，逐处 SAFETY 边界见 [WebAuthn 平台 ADR](docs/decisions/2026-12-13-webauthn-platform.md) 与 [沙箱平台 ADR](docs/decisions/2026-12-27-sandbox-platform.md)。
 详见 [WebAuthn ADR](docs/decisions/2026-12-13-webauthn.md)。
 
 ## Build & Test Commands
@@ -103,6 +103,7 @@ LavaCat/                                # 主仓库 (KittenWorlds/LavaCat)，wor
 │   ├── lavacat-text/                   #   parley + swash + fontique 封装
 │   ├── lavacat-paint/                  #   vello_cpu + vello_hybrid 双后端封装（隔离渲染线程）
 │   ├── lavacat-webauthn-native/       #   Windows WebAuthn FFI 适配层
+│   ├── lavacat-sandbox-native/        #   OS 沙箱原语与强制探针（非 facade，FFI 受限）
 │   ├── lavacat-webauthn/              #   WebAuthn 客户端和认证器
 │   ├── lavacat-media/                  #   有界媒体源与独立解码进程客户端
 │   ├── lavacat-network/                #   reqwest 封装（NetworkFetcher trait）

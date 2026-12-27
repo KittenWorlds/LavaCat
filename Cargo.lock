@@ -2425,6 +2425,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "lavacat-sandbox-native"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "lavacat-text"
 version = "0.1.12"
 dependencies = [
