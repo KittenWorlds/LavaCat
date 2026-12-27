@@ -1,48 +1,47 @@
-# 2026-12-19 · 下一阶段：可信边界、SVG 与 Web 平台符合度
+# 2026-12-27 · 轮次：可信边界（#26，P0）
 
-承接 #4 / #22 / #23 的进程与宿主能力，本阶段不再扩新宿主模块，转而补齐
-「加载真实 Web 内容」的三个结构性缺口。跟踪清单见 #31，任务分解见 `todo.md`。
+阶段总纲与完整跟踪见 [`todo.md`](todo.md) / issue #31。本轮只做 #26 的
+**模型、能力收口与沙箱探针**，不开启 SVG / WPT / table / 表单；#30 兼容观测
+作为独立轮次随后接入。
 
-## 阶段目标
+## 触碰范围
 
-1. **可信边界（#26，P0）**：页面进程在 Linux / Windows 上以最小能力运行于
-   OS 级沙箱；网络、设备、凭据、剪贴板只在浏览器侧 broker 生效；解析、
-   样式、解码、IPC 四个入口有持续 fuzz；不可信内容有明确默认策略。
-2. **SVG（#27，P1）**：静态 SVG 子集可参与布局与绘制，覆盖内联图标、
-   外部 `<img src="*.svg">` 与 SVG favicon。
-3. **Web 平台符合度（#28 / #29，P1）**：WPT 子集进入 CI；补齐 `var()`、
-   伪元素、`rem`、`:hover/:focus`、table、fixed/sticky、表单、Cookie、
-   SOP/CORS 与 DOM/JS 基础绑定。
-4. **兼容观测（#30，P1，贯穿）**：真实站点语料、截图、错误与性能冒烟形成
-   nightly 基线与退化门禁，作为任务排序依据。
-
-## 执行顺序
-
-1. #26 + #30 先行：安全底线与外部证据同时建立。
-2. #27 与 #28 并行：SVG 以 paint / layout 替换盒为主；table 独占 layout 轮次。
-3. #29 在 #28 的 SOP/CORS 决策后启动；表单可先行，Cookie 依赖导航编排。
-4. 每轮从对应 issue 裁剪 goal.md，遵循版本 bump、ADR、Feature 映射表、
-   验收页三处登记与逐任务 commit。
-
-## 退出条件
-
-| 轨道 | 退出条件 |
+| crate / 路径 | 变更内容 |
 | --- | --- |
-| #26 | Linux / Windows 沙箱探针通过；四个 fuzz target 连续 24h 无 abort；公网内容默认脚本策略生效 |
-| #27 | 内联图标、外部 SVG、SVG favicon 验收页通过；关闭 feature 可编译；畸形输入不 panic |
-| #28 | WPT 子集入 CI 且基线不回退；`var()` / 伪元素 / `rem` / hover / focus / table / fixed 验收页通过 |
-| #29 | 本地登录与搜索闭环；Cookie 正确往返；CORS 拒绝 / 允许矩阵通过；`innerHTML` 不执行脚本 |
-| #30 | nightly 报告与退化门禁运行；首轮基线写入 `docs/` 并驱动排序 |
+| `docs/decisions/` | 威胁模型 ADR（信任级、资产、攻击面、非目标）；沙箱依赖 ADR（逐依赖） |
+| `crates/lavacat-jsrunner/` | `RunnerController::spawn` 接沙箱探针与失败拒绝；`runtime/browser.rs` 以 IPC `NetworkFetcher` 取代进程内 `ReqwestFetcher` |
+| `crates/lavacat-sandbox-native/`（新增，非 facade） | Windows AppContainer + Job object / Linux seccomp-bpf + namespace 的 FFI 与探针；逐处 SAFETY 注释，不进 `forbid(unsafe_code)` 范围 |
+| `crates/lavacat-page/` | 审计直接能力；仅作为浏览器侧资源编排保留 `NetworkFetcher` 注入 |
+| `crates/lavacat-chrome/` | 沙箱不可用时的 UI 明确提示与公网默认禁脚本策略、broker 侧抓取转发 |
+| `tools/acceptance/` | 沙箱拒绝 / 默认策略验收页三处登记；fuzz 语料目录 |
+| `Cargo.toml` / `deny.toml` / `AGENTS.md` | 新成员登记、依赖门禁与 Feature 映射表同步 |
 
-## 本阶段不做
+## 任务与退出条件
 
-性能优化（视口增量瓦片光栅、GPU 后端）先复测 runner 架构后的基线，再单独立项；
-动画 / 过渡 / SMIL、完整 CSS3/4、iframe 完整实现、无障碍树、多标签、下载、
-开发者工具、站点隔离不在范围内。超出范围需先改本节与 #31。
+1. **威胁模型 ADR**：写明信任级、资产、攻击面、资源上限与非目标；落盘
+   `docs/decisions/2026-12-27-trust-boundary.md`。
+2. **能力审计**：`lavacat-page` 与页面进程的网络 / 文件 / 环境变量 / 字体 /
+   剪贴板能力逐项归类，明确哪些迁到浏览器 broker；审计报告并入 ADR。
+3. **OS 沙箱探针**：Windows AppContainer + Job object、Linux seccomp-bpf +
+   user/mount/pid/net namespace 各自可通过探针；沙箱不可用时**拒绝加载不可信
+   内容**，不静默降级；站点白名单仅限显式调试开关，发布构建不可静默开启。
+4. **网络出口收口**：页面进程零 socket 能力，资源请求经有界 IPC 由浏览器
+   broker 执行；`runtime/browser.rs` 不再构造 `ReqwestFetcher`。
+5. **资源与默认策略**：RSS / CPU / FD / 子进程上限生效，超限终止并走
+   checkpoint 恢复；公网内容默认不执行脚本，UI 明确提示。
+6. **测试门禁**：四个 cargo-fuzz target（`parse_document`、样式表、图片/字体
+   解码、IPC 帧与 checkpoint）+ 畸形 IPC 回归；连续 24h 无 abort（夜间
+   workflow）；子进程崩溃 / 挂起 / 超限 / 沙箱拒绝的恢复测试全绿。
 
-## 工作纪律
+## 本轮不做
 
-- 每轮 goal.md 只写该轮范围，退出条件可验证；不提前宣布完成。
-- 新依赖必须过 ADR、`cargo deny`、`cargo about` 与 Feature 映射表登记。
-- 行为变更同步更新模块偏差清单与 `tools/acceptance/` 判据。
-- 提交信息 `[module] what + why`，逐任务 commit，禁止 `git commit -a`。
+站点隔离、完整 Chromium sandbox 策略、macOS 沙箱、SVG（#27）、WPT/CSS/布局
+符合度（#28）、表单/Cookie/SOP/CORS（#29）、nightly 站点基线（#30）与性能
+优化。范围调整须先改本节与 `todo.md`。
+
+## 收口纪律
+
+每轮只写该轮范围，退出条件全部满足才允许宣布完成；版本 patch bump、ADR、
+Feature 映射表、验收页三处登记、逐任务 commit（`[module] what + why`），
+并跑 `cargo check / test / clippy / fmt`、`cargo deny check` 与 `cargo about`
+注入流程。

@@ -2,11 +2,14 @@
 
 更新：2026-12-19。跟踪 issue：[#31](https://github.com/KittenWorlds/LavaCat/issues/31)；
 阶段目标见 [`goal.md`](goal.md)。
-状态：规划已提交，实现未开始。
+状态：#26 轮次已启动（2026-12-27，分支 `feat/trust-boundary`）；本轮范围见
+[`goal.md`](goal.md)，威胁模型见
+[`docs/decisions/2026-12-27-trust-boundary.md`](docs/decisions/2026-12-27-trust-boundary.md)，
+实现未开始。
 
 ## 0. 阶段准备
 
-- [ ] 为 #26 / #27 / #28 / #29 各裁剪一份轮次 goal.md，标明触碰文件与 crate
+- [ ] 为 #26 / #27 / #28 / #29 各裁剪一份轮次 goal.md，标明触碰文件与 crate（#26 已裁剪至 `goal.md`）
 - [ ] 建立依赖图：#28 的 SOP/CORS → #29 的 `fetch`；#27 的 SVG 替换盒与 #28 的 table 错峰
 - [ ] 在 `tools/acceptance/` 登记新增验收页路由与判据
 - [ ] 确认 Linux / Windows 实机验收环境与页面进程启动方式
