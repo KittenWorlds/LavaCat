@@ -3,12 +3,16 @@ use super::*;
 use std::sync::mpsc;
 
 fn app() -> BrowserApp {
-    BrowserApp::new(Arc::new(|_| true))
+    BrowserApp::new(Arc::new(|_| true), LocalAccess::default()).unwrap()
 }
 
 #[test]
 fn navigation_ignores_abandoned_loads_and_never_installs_the_requested_rp_before_redirect() {
-    let mut app = app();
+    let mut app = BrowserApp::new(
+        Arc::new(|_| true),
+        LocalAccess::only("http://localhost:18472").unwrap(),
+    )
+    .unwrap();
     app.tab.history.push("http://example.invalid/");
     app.busy = true;
     app.load("about:blank");
@@ -31,9 +35,9 @@ fn navigation_ignores_abandoned_loads_and_never_installs_the_requested_rp_before
     ));
     app.receive(BackgroundEvent::PageLoaded {
         epoch,
-        result: Ok(("test".into(), "https://final.test/index".into())),
+        result: Ok(("test".into(), "http://localhost:18472/index".into())),
     });
-    assert_eq!(app.tab.history.current(), "https://final.test/index");
+    assert_eq!(app.tab.history.current(), "http://localhost:18472/index");
     assert!(matches!(
         app.pending,
         Some(Action::Open(Navigation { secure: true, .. }))
@@ -104,16 +108,23 @@ impl Harness {
     fn new() -> Self {
         let path = std::path::PathBuf::from(std::env::var_os("LAVACAT_TEST_RUNNER").unwrap());
         let (tx, rx) = mpsc::channel();
-        let mut app = BrowserApp::new(Arc::new(move |event| tx.send(event).is_ok()));
+        let mut app = BrowserApp::new(
+            Arc::new(move |event| tx.send(event).is_ok()),
+            LocalAccess::only("http://localhost:18472").unwrap(),
+        )
+        .unwrap();
         let proxy = app.proxy.clone();
         let renderer = Arc::new(RenderThread::spawn(
             Arc::new(lavacat_paint::VelloCpuRasterizer::new()),
             Arc::new(|| {}),
         ));
         app.worker = Some(
-            Worker::spawn(path.parent().unwrap().to_owned(), renderer, move |notice| {
-                proxy(BackgroundEvent::Runner(Box::new(notice)))
-            })
+            Worker::spawn_with_broker(
+                path.parent().unwrap().to_owned(),
+                renderer,
+                app.resource_broker().unwrap(),
+                move |notice| proxy(BackgroundEvent::Runner(Box::new(notice))),
+            )
             .unwrap(),
         );
         Self { app, rx }
@@ -175,7 +186,7 @@ fn page_timers_cancellation_switch_and_tabs_use_the_window_task_queue() {
     let mut h = Harness::new();
     h.app.page_loaded(Ok((
         include_str!("../../../../tools/acceptance/pages/jsrunner.html").into(),
-        "about:blank".into(),
+        "http://localhost:18472/jsrunner.html".into(),
     )));
     h.text("定时器已触发");
     h.click("计数加一");
@@ -275,4 +286,36 @@ fn native_playback_and_realm_replacement_preserve_browser_owned_pictures() {
     assert!(h.app.media.pictures().is_empty() && h.app.media_due.is_none());
     h.until(|a| a.frame.is_some());
     assert!(content(&h.app).is_empty());
+}
+
+#[test]
+fn unsandboxed_navigation_stops_before_fetch_and_displays_a_trusted_notice() {
+    let mut app = app();
+    let target = "https://public.invalid/never-request-this";
+    app.navigate(target);
+    let Some(Action::Open(page)) = &app.pending else {
+        panic!("expected an immediate internal rejection");
+    };
+    assert_eq!(app.tab.history.current(), target);
+    assert_eq!(page.base_url, "about:blank");
+    assert!(!page.secure);
+    assert!(page.html.contains("沙箱未启用"));
+    assert!(!page.html.contains(target));
+    assert!(!page.html.contains("<script"));
+}
+
+#[test]
+fn an_unapproved_document_result_never_becomes_a_page_or_credential_origin() {
+    let mut app = app();
+    app.page_loaded(Ok((
+        "<script>untrusted()</script>".into(),
+        "https://unapproved.invalid/final".into(),
+    )));
+    let Some(Action::Open(page)) = &app.pending else {
+        panic!("expected an internal rejection");
+    };
+    assert!(!page.html.contains("untrusted"));
+    assert!(!page.secure);
+    assert_eq!(app.tab.base, "about:blank");
+    assert_eq!(app.tab.history.current(), "about:blank");
 }

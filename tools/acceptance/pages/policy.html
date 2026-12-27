@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title id="status">本机脚本未执行</title>
+<style>body{font-family:sans-serif;margin:32px;line-height:1.6}</style>
+<h1>本机验收源</h1>
+<p id="message">等待脚本</p>
+<p>检查 /stats，/policy-redirect.js 应为 1，/policy-blocked.js 应为 0。</p>
+<p><a href="/policy-redirect.js">验证文档重定向也会停在本机验收源内</a></p>
+<script src="/policy-redirect.js"></script>
+<script>
+  document.getElementById("status").textContent = "本机脚本已执行";
+  document.getElementById("message").textContent = "本机脚本已执行";
+</script>

@@ -139,17 +139,33 @@ pub struct Worker {
 }
 
 impl Worker {
-    /// Start the controller worker. `root` is the trusted installation directory.
+    /// Start a controller for a trusted embedder with its own navigation
+    /// policy. `root` is the trusted installation directory. This uses the
+    /// unrestricted HTTP broker and is not the browser window entry point.
     pub fn spawn(
         root: PathBuf,
         renderer: Arc<RenderThread>,
+        notify: impl Fn(Notice) -> bool + Send + 'static,
+    ) -> std::io::Result<Self> {
+        Self::spawn_with_broker(
+            root,
+            renderer,
+            ResourceBroker::new().map_err(std::io::Error::other)?,
+            notify,
+        )
+    }
+
+    pub(crate) fn spawn_with_broker(
+        root: PathBuf,
+        renderer: Arc<RenderThread>,
+        resources: ResourceBroker,
         notify: impl Fn(Notice) -> bool + Send + 'static,
     ) -> std::io::Result<Self> {
         let (tx, rx) = mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
             .name("lavacat-controller".into())
             .spawn(move || {
-                let mut session = Session::new(root);
+                let mut session = Session::new(root, resources);
                 while let Ok((generation, action)) = rx.recv() {
                     let notice = session.run(generation, action, &renderer);
                     if !notify(notice) {
@@ -183,7 +199,7 @@ impl Drop for Worker {
 
 struct Session {
     root: PathBuf,
-    resources: Option<ResourceBroker>,
+    resources: ResourceBroker,
     active: Option<RunnerController>,
     pool: Option<BackgroundPool>,
     packages: Vec<Distribution>,
@@ -229,10 +245,10 @@ fn catalog(root: &Path, mode: Mode) -> Result<Vec<Distribution>, RunnerError> {
 }
 
 impl Session {
-    fn new(root: PathBuf) -> Self {
+    fn new(root: PathBuf, resources: ResourceBroker) -> Self {
         Self {
             root,
-            resources: None,
+            resources,
             active: None,
             pool: None,
             packages: vec![],
@@ -258,11 +274,7 @@ impl Session {
             .find(|entry| Some(entry.engine()) == self.chosen.as_deref())
             .unwrap_or(&self.packages[0]);
         let mut runner = package.start(LOAD_DEADLINE)?;
-        let broker = match &mut self.resources {
-            Some(broker) => broker,
-            slot @ None => slot.insert(ResourceBroker::new()?),
-        };
-        let output = runner.open_page_with_broker(nav, broker)?;
+        let output = runner.open_page_with_broker(nav, &self.resources)?;
         runner.set_timeout(DEADLINE)?;
         Ok((runner, output))
     }

@@ -8,6 +8,12 @@
 //! 与抓取线程不受影响（前者只光栅化平坦显示列表，后者解析是迭代式）。
 
 fn main() {
+    // Even an optimized distribution with debug assertions must ignore
+    // development acceptance settings (Cargo's release profile family).
+    println!("cargo:rustc-check-cfg=cfg(lavacat_dev_profile)");
+    if std::env::var("PROFILE").as_deref() == Ok("debug") {
+        println!("cargo:rustc-cfg=lavacat_dev_profile");
+    }
     let target = std::env::var("TARGET").unwrap_or_default();
     if target.contains("windows") && target.contains("msvc") {
         println!("cargo:rustc-link-arg-bins=/STACK:16777216");

@@ -14,10 +14,14 @@ MusKitty 的**不造轮子**分支——一个用 Rust 构建的下一代浏览�
 `network → html → dom → css → layout → paint → chrome` 端到端连通：
 
 ```bash
-cargo run -p lavacat-chrome --bin lavacat
+# 另一终端先运行 node tools/acceptance/server.cjs
+LAVACAT_ACCEPTANCE_ORIGIN=http://127.0.0.1:8472 cargo run -p lavacat-chrome --bin lavacat
 ```
 
-起窗口后地址栏输入 URL 即可导航，支持滚动与滚动条拖拽（含容器滚动）、链接点击、
+沙箱启用前默认阻止网络导航。上面的调试命令仅允许指定的本机验收源，
+发行构建忽略该配置。详见[导航策略](docs/decisions/2026-12-27-unsandboxed-navigation.md)。
+
+起窗口后地址栏输入 `http://127.0.0.1:8472/` 可进入验收页，支持滚动与滚动条拖拽（含容器滚动）、链接点击、
 悬停光标、地址栏编辑与快捷键、后退/前进/刷新、页面文本选择与复制、favicon、
 页面脚本执行（QuickJS）。
 

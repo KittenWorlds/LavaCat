@@ -12,12 +12,15 @@ node tools/acceptance/server.cjs          # 默认 http://127.0.0.1:8472
 PORT=9000 node tools/acceptance/server.cjs
 ```
 
-浏览器侧：
+当前页面进程尚未启用 OS 沙箱。默认窗口会阻止所有网络导航。只使用自己控制的
+回环服务，调试时在启动浏览器的终端指定唯一的验收源，需写出端口，末尾不加斜线。
+Windows PowerShell 可用 `$env:LAVACAT_ACCEPTANCE_ORIGIN = "http://127.0.0.1:8472"`。
+发行构建忽略此设置。
 
 ```bash
 cargo build --locked -p lavacat-jsrunner --no-default-features --features quickjs --bin lavacat-jsrunner-quickjs
 cargo build --locked -p lavacat-jsrunner --no-default-features --features boa --bin lavacat-jsrunner-boa
-cargo run --locked -p lavacat-chrome --bin lavacat
+LAVACAT_ACCEPTANCE_ORIGIN=http://127.0.0.1:8472 cargo run --locked -p lavacat-chrome --bin lavacat
 ```
 
 窗口起来后在地址栏（`Ctrl+L`）输入 `http://127.0.0.1:8472/` 打开资产索引页，
@@ -48,12 +51,14 @@ tools/acceptance/
 
 | 路由 | 判据 | 判定方式 |
 | --- | --- | --- |
+| [默认导航策略](http://127.0.0.1:8472/policy.html) | 默认显示“沙箱未启用”，服务器无页面请求。批准此回环源后显示“本机脚本已执行” | 查看 `/stats`，外链脚本请求 `/policy-redirect.js` 一次，指向另一主机名的 `/policy-blocked.js` 为零次。更换端口或主机名应重新拒绝 |
 | [页面进程](http://localhost:8472/jsrunner.html) | 定时器自动触发，向下键被取消，切换后计数和点击保留 | 先按 F12 查看前台 PID。点击计数加一，用 F6 切换引擎、F7 切换模式、F8 读入已安装的更新。Ctrl+T 新建、Ctrl+Tab 切换、Ctrl+W 关闭。仅结束面板标出的测试页面进程，观察 PID 更新、恢复数加一、相同计数和 `/stats` 没有新文档请求。 |
 | [媒体播放](http://localhost:8472/media.html) | 首次有声自动播放被拒绝；手动播放、暂停、跳转、结束时间与画面一致；损坏后可选新源 | 先按 [原生库指南](../../docs/media-native-dependencies.md) 构建解码服务，测 MP4、WebM、Ogg、非方形像素和 720p。检查 `/stats` 的 `media.206`，再测移除音频设备和切页。 |
 | [通行密钥](http://localhost:8472/webauthn.html) | 注册及登录成功，错误 RP 为 SecurityError，取消为 AbortError，无设备为 NotAllowedError | 用 localhost 打开。真机测试安全密钥或 Windows Hello，另测 Esc、点取消与导航。 |
 
-虚拟认证器仅用于本机验收。在同一终端运行
-`LAVACAT_VIRTUAL_AUTHENTICATOR=1 cargo run -p lavacat-chrome --features test-authenticator --bin lavacat`。
+使用上表中的 localhost 地址时改用 `LAVACAT_ACCEPTANCE_ORIGIN=http://localhost:8472`
+启动，localhost 与 127.0.0.1 不能混用。虚拟认证器仅用于本机验收，运行
+`LAVACAT_ACCEPTANCE_ORIGIN=http://localhost:8472 LAVACAT_VIRTUAL_AUTHENTICATOR=1 cargo run -p lavacat-chrome --features test-authenticator --bin lavacat`。
 只对 localhost 启用，密钥可预测且仅在进程内保存。更换服务器端口时用相应的
 `http://localhost:端口/webauthn.html`。回环 IP 页虽是安全上下文，不能作 RP ID。
 

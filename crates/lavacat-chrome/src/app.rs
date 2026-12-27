@@ -8,7 +8,7 @@ use crate::webauthn::Credentials;
 use lavacat_dom::HostOperation;
 use lavacat_jsrunner::{
     Cursor, Input, KeyAction, KeyInput, LayoutFrame, Mode, Modifiers, Navigation, PageEffects,
-    Pointer, PointerPhase,
+    Pointer, PointerPhase, ResourceBroker,
 };
 use lavacat_paint::{Pixmap, Scene, Size};
 use std::collections::VecDeque;
@@ -22,7 +22,7 @@ mod session;
 mod tasks;
 #[cfg(test)]
 mod tests_session;
-use lavacat_network::{CachedFetcher, NetworkFetcher, ReqwestFetcher};
+use lavacat_network::{CachedFetcher, LocalAccess, NetworkFetcher, ReqwestFetcher};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
@@ -81,7 +81,10 @@ pub fn run() -> Result<(), AppError> {
         .build()
         .map_err(|error| AppError::Window(error.to_string()))?;
     let proxy = event_loop.create_proxy();
-    let mut app = BrowserApp::new(Arc::new(move |event| proxy.send_event(event).is_ok()));
+    let mut app = BrowserApp::new(
+        Arc::new(move |event| proxy.send_event(event).is_ok()),
+        local_access(),
+    )?;
     event_loop
         .run_app(&mut app)
         .map_err(|error| AppError::Window(error.to_string()))
@@ -148,6 +151,7 @@ struct BrowserApp {
     gpu: Option<Gpu>,
     worker: Option<Worker>,
     renderer: Option<Arc<RenderThread>>,
+    access: LocalAccess,
     fetcher: Arc<dyn NetworkFetcher>,
     credentials: Credentials,
     media: MediaHost,
@@ -194,12 +198,28 @@ struct BrowserApp {
     frame_dirty: bool,
 }
 
+// A standalone probe is not proof of confinement of a particular child.
+// Only an explicitly selected loopback fixture may run until that exists.
+fn local_access() -> LocalAccess {
+    #[cfg(all(debug_assertions, lavacat_dev_profile))]
+    if let Some(setting) = std::env::var_os("LAVACAT_ACCEPTANCE_ORIGIN") {
+        if let Some(access) = setting.to_str().and_then(|s| LocalAccess::only(s).ok()) {
+            eprintln!("LavaCat: local acceptance enabled without a page sandbox");
+            return access;
+        }
+        eprintln!("LavaCat: invalid acceptance origin, network disabled");
+    }
+    LocalAccess::default()
+}
+
 impl BrowserApp {
-    fn new(proxy: Notify) -> Self {
+    fn new(proxy: Notify, access: LocalAccess) -> Result<Self, AppError> {
         let fetcher: Arc<dyn NetworkFetcher> = Arc::new(CachedFetcher::new(
-            ReqwestFetcher::with_timeout(Duration::from_secs(30)).expect("network fetcher"),
+            ReqwestFetcher::local(Duration::from_secs(30), access)
+                .map_err(|_| AppError::Window("network initialization failed".into()))?,
         ));
-        Self {
+        Ok(Self {
+            access,
             proxy,
             window: None,
             gpu: None,
@@ -242,7 +262,7 @@ impl BrowserApp {
             render_reply: None,
             render_in_flight: false,
             frame_dirty: false,
-        }
+        })
     }
     /// 窗口创建后的初始化：GPU、渲染线程、默认页。
     fn initialize(&mut self, window: Arc<Window>) {
@@ -274,7 +294,8 @@ impl BrowserApp {
         let proxy = self.proxy.clone();
         let worker = std::env::current_exe().and_then(|mut path| {
             path.pop();
-            Worker::spawn(path, renderer, move |notice| {
+            let broker = self.resource_broker()?;
+            Worker::spawn_with_broker(path, renderer, broker, move |notice| {
                 proxy(BackgroundEvent::Runner(Box::new(notice)))
             })
         });

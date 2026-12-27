@@ -160,6 +160,10 @@ http
       send(res, 200, { "Content-Type": "text/html; charset=gbk" }, Buffer.from(hex, "hex"));
       return;
     }
+    if (decoded === "/policy-redirect.js") {
+      const other = req.headers.host === `localhost:${PORT}` ? "127.0.0.1" : "localhost";
+      return send(res, 302, { Location: `http://${other}:${PORT}/policy-blocked.js` }, "");
+    }
     if (decoded === "/redir") {
       send(res, 302, { Location: "/landing/dir/page.html" }, "");
       return;

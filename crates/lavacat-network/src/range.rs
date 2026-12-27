@@ -110,11 +110,7 @@ pub(super) fn get(
     cancel: &AtomicBool,
 ) -> Result<RangeResponse, RangeError> {
     check(cancel)?;
-    let url =
-        reqwest::Url::parse(req.url).map_err(|_| RangeError::Network(NetworkError::InvalidUrl))?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err(RangeError::Network(NetworkError::InvalidUrl));
-    }
+    let url = fetcher.request_url(req.url).map_err(RangeError::Network)?;
     let first = req.offset;
     let last = first
         .checked_add(req.length.checked_sub(1).ok_or(RangeError::Invalid)? as u64)

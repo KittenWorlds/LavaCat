@@ -12,6 +12,13 @@ fn blank(viewport: [f32; 2]) -> Navigation {
 }
 
 impl BrowserApp {
+    pub(super) fn resource_broker(&self) -> std::io::Result<ResourceBroker> {
+        let fetcher = ReqwestFetcher::local(Duration::from_secs(10), self.access)
+            .map_err(|_| std::io::Error::other("resource transport unavailable"))?;
+        ResourceBroker::with_fetcher(Arc::new(CachedFetcher::new(fetcher)))
+            .map_err(std::io::Error::other)
+    }
+
     fn forget_document(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.activating = None;
@@ -44,7 +51,11 @@ impl BrowserApp {
         self.bar.set_loading(true);
         self.repaint();
         if url.starts_with("about:") {
-            self.page_loaded(Ok((String::new(), "about:blank".into())));
+            self.install_document(Ok((String::new(), "about:blank".into())));
+            return;
+        }
+        if !self.access.allows(url) {
+            self.reject_navigation();
             return;
         }
         let epoch = self.epoch;
@@ -63,6 +74,33 @@ impl BrowserApp {
     }
 
     pub(super) fn page_loaded(&mut self, result: Result<(String, String), String>) {
+        if let Ok((_, url)) = &result
+            && (!self.access.allows(url) || !lavacat_webauthn::is_secure_context(url))
+        {
+            self.reject_navigation();
+            return;
+        }
+        self.install_document(result);
+    }
+
+    fn reject_navigation(&mut self) {
+        // Never forward the blocked address, response bytes or a credential
+        // origin. Keep the history entry so back/forward/reload stay useful.
+        let mut page = blank(self.viewport());
+        page.html = "<!doctype html><title>沙箱未启用 - 已阻止加载</title>\
+            <body style='font-family:sans-serif;margin:32px'>\
+            <h1>沙箱未启用</h1><p>已阻止加载此页面，未执行页面脚本。</p>\
+            <p>请返回上一页。仅调试构建可指定本机验收源。</p></body>"
+            .into();
+        self.tab.base.clone_from(&page.base_url);
+        if let Some(window) = &self.window {
+            window.set_title("沙箱未启用 - 已阻止加载 - LavaCat");
+        }
+        self.pending = Some(Action::Open(page));
+        self.repaint();
+    }
+
+    fn install_document(&mut self, result: Result<(String, String), String>) {
         let (html, base_url) = match result {
             Ok((html, url)) => {
                 self.tab.history.replace_current(&url);

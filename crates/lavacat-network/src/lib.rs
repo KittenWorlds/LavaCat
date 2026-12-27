@@ -20,6 +20,10 @@
 
 #[cfg(feature = "fetch")]
 use std::time::Duration;
+#[cfg(feature = "fetch")]
+mod access;
+#[cfg(feature = "fetch")]
+pub use access::LocalAccess;
 
 /// HTTP 方法。当前只覆盖导航与子资源抓取所需的最小集合。
 #[cfg(feature = "request")]
@@ -267,12 +271,13 @@ pub const MAX_REDIRECTS: usize = 10;
 /// 历史中即成环。跳数判式与 `Policy::limited` 对齐（`previous()` 含初始 URL，
 /// 故比较用 `>`）。两种失败都映射 [`NetworkError::Transport`]。
 #[cfg(feature = "fetch")]
-fn redirect_policy() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|attempt| {
+fn redirect_policy(access: Option<LocalAccess>) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
         let target = attempt.url();
         if !matches!(target.scheme(), "http" | "https")
             || !target.username().is_empty()
             || target.password().is_some()
+            || access.is_some_and(|scope| !scope.permits(target))
         {
             attempt.error("unsupported redirect target")
         } else if attempt
@@ -301,6 +306,7 @@ fn redirect_policy() -> reqwest::redirect::Policy {
 pub struct ReqwestFetcher {
     client: reqwest::blocking::Client,
     timeout: Duration,
+    local: Option<LocalAccess>,
 }
 
 #[cfg(feature = "fetch")]
@@ -320,14 +326,43 @@ impl ReqwestFetcher {
     ///
     /// reqwest client 初始化失败时返回 [`NetworkError::Transport`]。
     pub fn with_timeout(timeout: Duration) -> Result<Self, NetworkError> {
+        Self::build(timeout, None)
+    }
+
+    /// Restrict normal and Range requests, including redirects (Fetch §4.5),
+    /// to the browser's explicit local acceptance origin. No system proxy or
+    /// external DNS resolver participates in this mode.
+    ///
+    /// # Errors
+    /// Returns [`NetworkError::Transport`] if client initialization fails.
+    pub fn local(timeout: Duration, access: LocalAccess) -> Result<Self, NetworkError> {
+        Self::build(timeout, Some(access))
+    }
+
+    fn build(timeout: Duration, local: Option<LocalAccess>) -> Result<Self, NetworkError> {
+        let mut client = reqwest::blocking::Client::builder()
+            .redirect(redirect_policy(local))
+            .timeout(timeout);
+        if local.is_some() {
+            client = client
+                .no_proxy()
+                .resolve("localhost", ([127, 0, 0, 1], 0).into());
+        }
         Ok(Self {
             timeout,
-            client: reqwest::blocking::Client::builder()
-                .redirect(redirect_policy())
-                .timeout(timeout)
-                .build()
-                .map_err(transport_from_builder)?,
+            local,
+            client: client.build().map_err(transport_from_builder)?,
         })
+    }
+
+    fn request_url(&self, input: &str) -> Result<reqwest::Url, NetworkError> {
+        let url = reqwest::Url::parse(input).map_err(|_| NetworkError::InvalidUrl)?;
+        if !matches!(url.scheme(), "http" | "https")
+            || self.local.is_some_and(|scope| !scope.permits(&url))
+        {
+            return Err(NetworkError::InvalidUrl);
+        }
+        Ok(url)
     }
 }
 
@@ -349,10 +384,7 @@ impl NetworkFetcher for ReqwestFetcher {
     fn fetch_bounded(&self, request: &Request, limit: usize) -> Result<Response, NetworkError> {
         // URL 先自行解析：区分 InvalidUrl 与传输错误；
         // url crate 能解析任意协议，支持的协议在这里限定
-        let url = reqwest::Url::parse(&request.url).map_err(|_| NetworkError::InvalidUrl)?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(NetworkError::InvalidUrl);
-        }
+        let url = self.request_url(&request.url)?;
         let method = match request.method {
             Method::Get => reqwest::Method::GET,
             Method::Head => reqwest::Method::HEAD,

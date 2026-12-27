@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""K4-3 through K4-5. Run under a dedicated Xvfb with two built runners."""
+"""Default navigation policy and K4-3 through K4-5 in a dedicated Xvfb."""
 import json
 import os
 import subprocess
@@ -52,16 +52,59 @@ def stop(process):
             process.wait()
 
 
+def address(url):
+    xdo("key", "--clearmodifiers", "ctrl+l")
+    time.sleep(0.2)
+    xdo("type", "--clearmodifiers", "--delay", "25", url)
+    xdo("key", "--clearmodifiers", "Return")
+
+
+def start(stack, executable, origin):
+    env = os.environ.copy()
+    env.pop("LAVACAT_ACCEPTANCE_ORIGIN", None)
+    if origin is not None:
+        env["LAVACAT_ACCEPTANCE_ORIGIN"] = origin
+    browser = subprocess.Popen([executable], cwd=ROOT, env=env)
+    stack.callback(stop, browser)
+    window = ready(
+        lambda: xdo("search", "--onlyvisible", "--name", "LavaCat"),
+        browser, "window",
+    ).splitlines()[0]
+    xdo("windowfocus", "--sync", window)
+    time.sleep(1)
+    return browser, window
+
+
+def check_closed(executable, origin=None):
+    with ExitStack() as stack:
+        browser, window = start(stack, executable, origin)
+        before = stats().get("/policy.html", 0)
+        address(SITE + "/policy.html")
+        ready(lambda: "沙箱未启用" in xdo("getwindowname", window),
+              browser, "blocked navigation")
+        time.sleep(0.8)
+        if stats().get("/policy.html", 0) != before:
+            raise AssertionError("closed browser contacted the test site")
+        print("T6: navigation rejected before HTTP", flush=True)
+
+
+def check_local(browser, window):
+    address(SITE + "/policy.html")
+    ready(lambda: "本机脚本已执行" in xdo("getwindowname", window),
+          browser, "approved local script")
+    counts = stats()
+    if counts.get("/policy-redirect.js") != 1 or counts.get("/policy-blocked.js", 0):
+        raise AssertionError("unexpected script redirect counts")
+    print("T6: local JS ran, cross-origin redirect received zero requests", flush=True)
+
+
 def check(browser, window):
     def visit(path, title, *, refresh=False):
         before = stats().get(path, 0)
         if refresh:
             xdo("key", "--clearmodifiers", "F5")
         else:
-            xdo("key", "--clearmodifiers", "ctrl+l")
-            time.sleep(0.2)
-            xdo("type", "--clearmodifiers", "--delay", "25", SITE + path)
-            xdo("key", "--clearmodifiers", "Return")
+            address(SITE + path)
         ready(lambda: stats().get(path, 0) > before, browser, path)
         ready(lambda: title in xdo("getwindowname", window), browser, title)
         # On F5 the previous title may still be visible. The next distinct
@@ -109,14 +152,12 @@ def main():
         )
         stack.callback(stop, server)
         ready(stats, server, "loopback server")
-        browser = subprocess.Popen([executable], cwd=ROOT)
-        stack.callback(stop, browser)
-        window = ready(
-            lambda: xdo("search", "--onlyvisible", "--name", "LavaCat"),
-            browser, "window",
-        ).splitlines()[0]
-        xdo("windowfocus", "--sync", window)
-        time.sleep(1)
+        if sys.argv[2:] == ["--release"]:
+            check_closed(executable, SITE)
+            return
+        check_closed(executable)
+        browser, window = start(stack, executable, SITE)
+        check_local(browser, window)
         check(browser, window)
 
 
