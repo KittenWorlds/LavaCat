@@ -1,0 +1,7 @@
+@font-face {
+  font-family: BrokerMono;
+  src: url("/font/space-mono.ttf") format("truetype");
+}
+body { margin: 32px; font-family: sans-serif; color: #243653; max-width: 680px; }
+#result { color: #126455; }
+#font { font-size: 26px; font-family: BrokerMono, sans-serif; }

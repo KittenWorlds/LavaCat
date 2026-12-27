@@ -4,8 +4,8 @@
 //! return to the event loop.
 use crate::render::RenderThread;
 use lavacat_jsrunner::{
-    BackgroundPool, Distribution, Input, Mode, Navigation, PageUpdate, RunnerController,
-    RunnerError, Usage, discover,
+    BackgroundPool, Distribution, Input, Mode, Navigation, PageUpdate, ResourceBroker,
+    RunnerController, RunnerError, Usage, discover,
 };
 use lavacat_paint::Size;
 use std::{
@@ -183,6 +183,7 @@ impl Drop for Worker {
 
 struct Session {
     root: PathBuf,
+    resources: Option<ResourceBroker>,
     active: Option<RunnerController>,
     pool: Option<BackgroundPool>,
     packages: Vec<Distribution>,
@@ -231,6 +232,7 @@ impl Session {
     fn new(root: PathBuf) -> Self {
         Self {
             root,
+            resources: None,
             active: None,
             pool: None,
             packages: vec![],
@@ -256,7 +258,11 @@ impl Session {
             .find(|entry| Some(entry.engine()) == self.chosen.as_deref())
             .unwrap_or(&self.packages[0]);
         let mut runner = package.start(LOAD_DEADLINE)?;
-        let output = runner.open_page(nav)?;
+        let broker = match &mut self.resources {
+            Some(broker) => broker,
+            slot @ None => slot.insert(ResourceBroker::new()?),
+        };
+        let output = runner.open_page_with_broker(nav, broker)?;
         runner.set_timeout(DEADLINE)?;
         Ok((runner, output))
     }

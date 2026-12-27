@@ -12,8 +12,8 @@
 //! [`ReqwestFetcher`] 持有上游 client，[`Url`] 包住 `url::Url`，解码入口以
 //! [`DecodedDocument`] 输出文本，对外只暴露本 crate 的类型。
 //!
-//! **Feature**：能力按五个 feature 拆分，默认全开——`fetch`（reqwest 抓取后端与
-//! trait / 请求 / 响应类型）、`resolve`（`url` 直依赖，不拉 reqwest）、`decode`
+//! **Feature**：能力默认全开——`request`（无传输能力的 trait 与请求类型）、
+//! `fetch`（reqwest 抓取后端，含 request）、`resolve`（`url` 直依赖，不拉 reqwest）、`decode`
 //! （encoding_rs 编码探测与解码）、`cache`（内存 HTTP 缓存）和 `range`（有界分段读取）。
 
 #![forbid(unsafe_code)]
@@ -22,7 +22,7 @@
 use std::time::Duration;
 
 /// HTTP 方法。当前只覆盖导航与子资源抓取所需的最小集合。
-#[cfg(feature = "fetch")]
+#[cfg(feature = "request")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Method {
     /// GET。
@@ -31,8 +31,35 @@ pub enum Method {
     Head,
 }
 
+/// Fetch §2.2.5 子资源请求的 destination 子集。页面侧不能选择任意响应上限。
+#[cfg(feature = "request")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Destination {
+    /// 外链样式表。
+    Style,
+    /// 外链脚本。
+    Script,
+    /// 图片（压缩字节）。
+    Image,
+    /// CSS Fonts 字体资源。
+    Font,
+}
+
+#[cfg(feature = "request")]
+impl Destination {
+    /// Fetch §2.2.4 响应体的项目上限，浏览器和页面均按此值检查。
+    #[must_use]
+    pub const fn max_body_bytes(self) -> usize {
+        match self {
+            Self::Style | Self::Script => 10 * 1024 * 1024,
+            Self::Image => 50 * 1024 * 1024,
+            Self::Font => 20 * 1024 * 1024,
+        }
+    }
+}
+
 /// 一次请求。
-#[cfg(feature = "fetch")]
+#[cfg(feature = "request")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     /// 绝对 URL。
@@ -46,7 +73,7 @@ pub struct Request {
 }
 
 /// 一次响应。
-#[cfg(feature = "fetch")]
+#[cfg(feature = "request")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Response {
     /// HTTP 状态码。
@@ -67,7 +94,7 @@ pub struct Response {
 ///
 /// `Send + Sync`：子资源抓取在 chrome 层并发执行（每资源一线程），
 /// fetcher 会被多线程共享引用，故把线程安全定为 trait 的组成要求。
-#[cfg(feature = "fetch")]
+#[cfg(feature = "request")]
 pub trait NetworkFetcher: Send + Sync {
     /// 执行一次请求。
     ///
@@ -89,6 +116,20 @@ pub trait NetworkFetcher: Send + Sync {
         Ok(response)
     }
 
+    /// Fetch §2.2.5 由页面请求特定种类的子资源，限额由浏览器再计算。
+    /// 代理可限制允许的种类，拒绝普通 `fetch`，并只传回成功的正文。
+    ///
+    /// # Errors
+    ///
+    /// 传输、代理或大小限制失败时返回 [`NetworkError`]。
+    fn fetch_resource(
+        &self,
+        request: &Request,
+        destination: Destination,
+    ) -> Result<Response, NetworkError> {
+        self.fetch_bounded(request, destination.max_body_bytes())
+    }
+
     /// Read a bounded single byte range (RFC 9110 §14). Backends must enforce
     /// the limit while reading. An unbounded `fetch` is never a safe fallback.
     #[cfg(feature = "range")]
@@ -102,7 +143,7 @@ pub trait NetworkFetcher: Send + Sync {
 }
 
 /// 抓取错误。
-#[cfg(any(feature = "fetch", feature = "resolve"))]
+#[cfg(any(feature = "request", feature = "resolve"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NetworkError {
     /// URL 无法解析，或协议不受支持。
@@ -112,7 +153,7 @@ pub enum NetworkError {
     /// 超过超时限制。
     Timeout,
     /// 响应体超过调用方预算或无法为它分配缓冲区。
-    #[cfg(feature = "fetch")]
+    #[cfg(feature = "request")]
     TooLarge,
 }
 
@@ -158,6 +199,15 @@ impl Url {
             .join(target)
             .map(|inner| Self { inner })
             .map_err(|_| NetworkError::InvalidUrl)
+    }
+
+    /// Fetch §4.4 子资源代理只允许带主机、无内嵌凭据的 HTTP(S) URL。
+    #[must_use]
+    pub fn is_anonymous_http(&self) -> bool {
+        matches!(self.inner.scheme(), "http" | "https")
+            && self.inner.has_host()
+            && self.inner.username().is_empty()
+            && self.inner.password().is_none()
     }
 
     /// 序列化后的完整 URL 字符串。
@@ -211,7 +261,13 @@ pub const MAX_REDIRECTS: usize = 10;
 #[cfg(feature = "fetch")]
 fn redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
-        if attempt
+        let target = attempt.url();
+        if !matches!(target.scheme(), "http" | "https")
+            || !target.username().is_empty()
+            || target.password().is_some()
+        {
+            attempt.error("unsupported redirect target")
+        } else if attempt
             .previous()
             .iter()
             .any(|visited| visited == attempt.url())
@@ -841,6 +897,28 @@ mod tests {
                 })
                 .is_err()
         );
+    }
+
+    #[test]
+    fn rejects_credentials_in_redirects_before_the_next_connection() {
+        let next = TcpListener::bind("127.0.0.1:0").unwrap();
+        let location = format!("http://name@{}/next", next.local_addr().unwrap());
+        let server =
+            test_loopback::Server::start(1, move |_, _| test_loopback::redirect(302, &location));
+        let result = ReqwestFetcher::with_timeout(Duration::from_secs(2))
+            .unwrap()
+            .fetch(&Request {
+                url: format!("{}/", server.base()),
+                method: Method::Get,
+                headers: Vec::new(),
+            });
+        assert_eq!(result, Err(NetworkError::Transport));
+        next.set_nonblocking(true).unwrap();
+        assert_eq!(
+            next.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        server.join();
     }
 
     /// 301 重定向：响应携带落点 final_url，且确实跟随了 Location。

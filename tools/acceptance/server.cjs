@@ -61,6 +61,8 @@ const MIME = {
   ".webm": "video/webm",
   ".ogg": "audio/ogg",
   ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
   ".png": "image/png",
   ".ttf": "font/ttf",
   ".hex": "text/plain; charset=ascii",

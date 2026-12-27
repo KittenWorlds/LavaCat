@@ -1,7 +1,7 @@
 [package]
 name = "lavacat-network"
 description = "LavaCat 网络 facade"
-version = "0.1.9"
+version = "0.1.10"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -10,8 +10,10 @@ rust-version.workspace = true
 [features]
 # 默认开启全部已实现能力；下游（lavacat-chrome）依赖默认即可获得完整网络栈。
 default = ["fetch", "resolve", "decode", "cache", "range"]
-# 抓取后端（reqwest）与 NetworkFetcher trait / Request / Response 类型。
-fetch = ["dep:reqwest"]
+# 只含 NetworkFetcher 和数据类型，供独立页面进程使用。
+request = []
+# 浏览器侧传输后端（reqwest），继续向使用 fetch 的调用方提供请求类型。
+fetch = ["request", "dep:reqwest"]
 # 相对 URL 解析（WHATWG basic URL parsing），直依赖 `url` crate，不拉 reqwest。
 # 选型见 docs/decisions/2026-10-31-url.md。
 resolve = ["dep:url"]

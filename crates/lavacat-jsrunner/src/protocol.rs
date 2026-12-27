@@ -8,7 +8,10 @@ pub(crate) struct Bootstrap {
 }
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Request {
-    Open(Navigation),
+    Open {
+        navigation: Navigation,
+        resources: Vec<ResourceLane>,
+    },
     SavePage,
     Park {
         tab: u64,
@@ -86,6 +89,23 @@ pub(crate) struct AssetBatch {
 pub(crate) enum AssetInfo {
     Font { length: u32, index: u32, id: u64 },
     Image { width: u32, height: u32 },
+}
+
+/// Both endpoints are minted by the browser and valid for one Open only.
+/// The child never supplies a reply channel, raw headers or a byte budget.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ResourceLane {
+    pub requests: IpcSender<ResourceQuery>,
+    pub responses: IpcReceiver<Option<IpcSharedMemory>>,
+}
+
+/// Fetch §2.2.5. Each variant implies an anonymous GET for that destination.
+#[derive(Serialize, Deserialize)]
+pub(crate) enum ResourceQuery {
+    Style(String),
+    Script(String),
+    Image(String),
+    Font(String),
 }
 
 /// Committed HTML navigation, supplied by the browser after Fetch redirects.
@@ -269,6 +289,7 @@ pub(crate) const REQUIRED: &[&str] = &[
     "dom-ir-v2",
     "layout-ir-v2",
     "page-v1",
+    "resource-broker-v1",
     "recovery-v1",
     "background-v1",
 ];

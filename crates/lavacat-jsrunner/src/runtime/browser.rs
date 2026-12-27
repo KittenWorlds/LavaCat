@@ -1,9 +1,10 @@
 //! HTML §§8, 13 in the page process. One thread owns the document, engine,
 //! timers, font registry, layout, selection and the input default actions.
+mod client;
 mod recovery;
 use super::{RealmFactory, publish};
 use crate::display::Publisher;
-use crate::protocol::PageReply;
+use crate::protocol::{PageReply, ResourceLane};
 use crate::{
     Cursor, Input, KeyAction, KeyInput, Navigation, PageEffects, Pointer, PointerPhase,
     RunnerError, error,
@@ -11,7 +12,7 @@ use crate::{
 use lavacat_css::MediaViewport;
 use lavacat_dom::{DeltaMode, Event, KeyboardEvent, MouseEvent, NodeId, PumpStatus, WheelEvent};
 use lavacat_layout::{Fragment, TextMap};
-use lavacat_network::{CachedFetcher, NetworkFetcher, ReqwestFetcher};
+use lavacat_network::NetworkFetcher;
 use lavacat_page::{
     media,
     pipeline::{self, HoverKind, Page},
@@ -77,13 +78,13 @@ impl Browser {
         }
     }
 
-    pub(super) fn open(nav: Navigation, factory: RealmFactory) -> Result<Self, RunnerError> {
+    pub(super) fn open(
+        nav: Navigation,
+        factory: RealmFactory,
+        resources: Vec<ResourceLane>,
+    ) -> Result<Self, RunnerError> {
         check_viewport(nav.viewport)?;
-        let fetcher = CachedFetcher::new(
-            ReqwestFetcher::with_timeout(Duration::from_secs(10))
-                .map_err(|_| error("network initialization failed"))?,
-        );
-        let fetcher = recovery::Recorder::new(fetcher);
+        let fetcher = recovery::Recorder::new(client::ResourceClient::new(resources));
         let secure = nav.secure;
         let mut page = Self::load(nav, factory, &fetcher)?;
         page.resources = fetcher.freeze(&mut page, secure);

@@ -7,23 +7,37 @@ use crate::{MAX_RESOURCE_BYTES, MAX_SNAPSHOT_BYTES, Navigation, RunnerError, err
 use ipc_channel::ipc::IpcSharedMemory;
 use lavacat_dom::NodeId;
 use lavacat_layout::TextPosition;
-use lavacat_network::{NetworkError, NetworkFetcher, Request, Response};
+use lavacat_network::{Destination, NetworkError, NetworkFetcher, Request, Response};
 use lavacat_page::{media, script::ScriptSession};
 use rkyv::{Archive, Deserialize, Serialize, rancor::Error};
 use std::{collections::BTreeMap, sync::Mutex};
+
+// Stable local tags for the ABI 8 recovery pack. A stylesheet and a
+// script at the same URL must never share presence or bytes on restore.
+type ResourceBodies = BTreeMap<(u8, String), Vec<u8>>;
+fn key(req: &Request, destination: Option<Destination>) -> (u8, String) {
+    let tag = match destination {
+        None => 0,
+        Some(Destination::Style) => 1,
+        Some(Destination::Script) => 2,
+        Some(Destination::Image) => 3,
+        Some(Destination::Font) => 4,
+    };
+    (tag, req.url.clone())
+}
 
 #[derive(Archive, Serialize, Deserialize)]
 struct Source {
     base: String,
     secure: bool,
     html: String,
-    bodies: BTreeMap<String, Vec<u8>>,
+    bodies: ResourceBodies,
 }
 
 #[derive(Default)]
 struct Bodies {
     bytes: usize,
-    values: BTreeMap<String, Vec<u8>>,
+    values: ResourceBodies,
 }
 
 pub(super) struct Recorder<F> {
@@ -60,6 +74,23 @@ impl<F: NetworkFetcher> NetworkFetcher for Recorder<F> {
 
     fn fetch_bounded(&self, req: &Request, limit: usize) -> Result<Response, NetworkError> {
         let response = self.inner.fetch_bounded(req, limit)?;
+        self.record(req, None, &response);
+        Ok(response)
+    }
+
+    fn fetch_resource(
+        &self,
+        req: &Request,
+        destination: Destination,
+    ) -> Result<Response, NetworkError> {
+        let response = self.inner.fetch_resource(req, destination)?;
+        self.record(req, Some(destination), &response);
+        Ok(response)
+    }
+}
+
+impl<F> Recorder<F> {
+    fn record(&self, req: &Request, destination: Option<Destination>, response: &Response) {
         if (200..300).contains(&response.status)
             && let Ok(mut slot) = self.recorded.lock()
             && let Some(records) = slot.as_mut()
@@ -74,23 +105,44 @@ impl<F: NetworkFetcher> NetworkFetcher for Recorder<F> {
                 records.bytes = total;
                 records
                     .values
-                    .insert(req.url.clone(), response.body.clone());
+                    .insert(key(req, destination), response.body.clone());
             }
         }
-        Ok(response)
     }
 }
 
 // Resource assembly only consumes successful bodies. A failed original GET
 // is still missing on restore and cannot fall through to a live network.
-struct Replay(BTreeMap<String, Vec<u8>>);
+struct Replay(ResourceBodies);
 impl NetworkFetcher for Replay {
     fn fetch(&self, req: &Request) -> Result<Response, NetworkError> {
         self.fetch_bounded(req, usize::MAX)
     }
 
     fn fetch_bounded(&self, req: &Request, limit: usize) -> Result<Response, NetworkError> {
-        let body = self.0.get(&req.url).ok_or(NetworkError::Transport)?;
+        self.read(req, None, limit)
+    }
+
+    fn fetch_resource(
+        &self,
+        req: &Request,
+        destination: Destination,
+    ) -> Result<Response, NetworkError> {
+        self.read(req, Some(destination), destination.max_body_bytes())
+    }
+}
+
+impl Replay {
+    fn read(
+        &self,
+        req: &Request,
+        destination: Option<Destination>,
+        limit: usize,
+    ) -> Result<Response, NetworkError> {
+        let body = self
+            .0
+            .get(&key(req, destination))
+            .ok_or(NetworkError::Transport)?;
         if body.len() > limit {
             return Err(NetworkError::TooLarge);
         }
@@ -238,13 +290,39 @@ mod tests {
     use lavacat_network::Method;
 
     #[test]
+    fn a_failed_script_cannot_replay_a_stylesheet_at_the_same_url() {
+        let request = Request {
+            url: "https://page.test/shared".into(),
+            method: Method::Get,
+            headers: Vec::new(),
+        };
+        let original = Replay(BTreeMap::from([(
+            key(&request, Some(Destination::Style)),
+            b"body".to_vec(),
+        )]));
+        let recorder = Recorder::new(original);
+        let style = recorder
+            .fetch_resource(&request, Destination::Style)
+            .unwrap();
+        let replay = Replay(recorder.recorded.into_inner().unwrap().unwrap().values);
+        assert_eq!(
+            replay.fetch_resource(&request, Destination::Style).unwrap(),
+            style
+        );
+        assert_eq!(
+            replay.fetch_resource(&request, Destination::Script),
+            Err(NetworkError::Transport),
+        );
+    }
+
+    #[test]
     fn recording_and_restoration_preserve_the_consumers_limit() {
         let request = Request {
             url: "https://page.test/data".into(),
             method: Method::Get,
             headers: Vec::new(),
         };
-        let original = Replay(BTreeMap::from([(request.url.clone(), b"body".to_vec())]));
+        let original = Replay(BTreeMap::from([(key(&request, None), b"body".to_vec())]));
         let recorder = Recorder::new(original);
         assert_eq!(
             recorder.fetch_bounded(&request, 3),

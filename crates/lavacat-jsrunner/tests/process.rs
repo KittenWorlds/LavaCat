@@ -672,3 +672,77 @@ fn installed_packages_check_digest_identity_version_and_capabilities() {
     assert!(RunnerController::spawn(&bin, Duration::from_secs(10)).is_err());
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn browser_issues_anonymous_typed_resources_only_during_open() {
+    use lavacat_jsrunner::ResourceBroker;
+    use lavacat_network::{Destination, Method, NetworkError, NetworkFetcher, Request, Response};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct BrowserOnly(Mutex<Vec<(String, Destination)>>);
+    impl NetworkFetcher for BrowserOnly {
+        fn fetch(&self, _: &Request) -> Result<Response, NetworkError> {
+            panic!("an untyped request was sent to the browser");
+        }
+
+        fn fetch_resource(
+            &self,
+            req: &Request,
+            destination: Destination,
+        ) -> Result<Response, NetworkError> {
+            assert_eq!(req.method, Method::Get);
+            assert!(req.headers.is_empty());
+            let path = req.url.strip_prefix("https://example.test/path/").unwrap();
+            self.0.lock().unwrap().push((path.to_owned(), destination));
+            let body: &[u8] = match (path, destination) {
+                ("app.css", Destination::Style) => {
+                    b"@font-face {font-family: Probe; src:url(probe.ttf)}"
+                }
+                ("app.js", Destination::Script) => {
+                    b"document.getElementById('out').textContent='from-browser';"
+                }
+                ("probe.ttf", Destination::Font) => {
+                    include_bytes!("../../lavacat-text/tests/data/SpaceMono-Regular.ttf")
+                }
+                ("broken.png", Destination::Image) => b"",
+                _ => return Err(NetworkError::Transport),
+            };
+            Ok(Response {
+                final_url: req.url.clone(),
+                status: 200,
+                headers: vec![("Set-Cookie".into(), "private".into())],
+                body: body.to_vec(),
+            })
+        }
+    }
+
+    let transport = Arc::new(BrowserOnly::default());
+    let broker = ResourceBroker::with_fetcher(transport.clone()).unwrap();
+    for engine in [executable(), env!("CARGO_BIN_EXE_lavacat-jsrunner-boa")] {
+        transport.0.lock().unwrap().clear();
+        let mut runner = RunnerController::spawn(engine, Duration::from_secs(10)).unwrap();
+        let navigation = nav(r#"
+            <link rel="stylesheet" href="app.css">
+            <p id="out">before</p>
+            <img src="broken.png">
+            <img src="file:///not-a-network-resource">
+            <script src="https://user:pw@example.test/path/forbidden.js"></script>
+            <script src="app.js"></script>
+        "#);
+        let opened = runner.open_page_with_broker(navigation, &broker).unwrap();
+        assert!(text(&opened.frame.unwrap()).contains("from-browser"));
+        runner.terminate();
+        let restored = runner.recover_page().unwrap();
+        assert!(text(&restored.frame.unwrap()).contains("from-browser"));
+        assert_eq!(
+            *transport.0.lock().unwrap(),
+            [
+                ("app.css".into(), Destination::Style),
+                ("broken.png".into(), Destination::Image),
+                ("app.js".into(), Destination::Script),
+                ("probe.ttf".into(), Destination::Font),
+            ]
+        );
+    }
+}

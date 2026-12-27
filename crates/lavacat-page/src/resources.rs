@@ -33,13 +33,15 @@ use std::sync::Arc;
 use lavacat_css::{FontFaceSource, FontFaceStyle, Stylesheet};
 use lavacat_dom::{Document, Namespace, NodeId, NodeKind};
 use lavacat_html::StyleResource;
-use lavacat_network::{Method, NetworkError, NetworkFetcher, Request, decode_document, resolve};
+use lavacat_network::{
+    Destination, Method, NetworkError, NetworkFetcher, Request, decode_document, resolve,
+};
 use lavacat_paint::{Image, decode};
 use lavacat_text::{FontFaceDescriptor, FontRegistry, FontStyle};
 
 /// 并发抓取的线程上限：清单可能很大（真实页面几十张图），逐资源开线程
 /// 会撑爆调度器；分块处理后每块内并发、块间串行。
-const MAX_CONCURRENT_FETCHES: usize = 8;
+pub const MAX_CONCURRENT_FETCHES: usize = 8;
 
 /// 响应体字节预算（不可信输入防线：巨响应/解压炸弹的分配失败是 abort，
 /// 渲染隔离的 panic 兜底兜不住）。编排层按资源类型指定上限，传输层
@@ -49,17 +51,17 @@ const MAX_CONCURRENT_FETCHES: usize = 8;
 /// 压缩字节 50 MB 上限——解压后的像素尺寸另由 lavacat-paint 的解码预检
 /// （边长/面积上限）控制，两层预算互补。
 pub const MAX_DOCUMENT_BODY_BYTES: usize = 10 * 1024 * 1024;
-pub const MAX_STYLESHEET_BODY_BYTES: usize = 10 * 1024 * 1024;
-pub const MAX_IMAGE_BODY_BYTES: usize = 50 * 1024 * 1024;
+pub const MAX_STYLESHEET_BODY_BYTES: usize = Destination::Style.max_body_bytes();
+pub const MAX_IMAGE_BODY_BYTES: usize = Destination::Image.max_body_bytes();
 
 /// 字体响应体字节预算（K4 T3）：单个字体文件（TTF/OTF 静态字体）远小于
 /// 图片压缩体积，20 MB 已远超真实 Web 字体；超预算按既有降级语义跳过该源
 /// （分配失败是 abort，panic 兜底兜不住）。
-pub const MAX_FONT_BODY_BYTES: usize = 20 * 1024 * 1024;
+pub const MAX_FONT_BODY_BYTES: usize = Destination::Font.max_body_bytes();
 
 /// 外链脚本响应体字节预算（K5 T3）：与样式表同为文本档，10 MB 已远超真实
 /// 脚本；超预算按既有降级语义跳过该脚本（不执行，页面照常渲染）。
-pub const MAX_SCRIPT_BODY_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_SCRIPT_BODY_BYTES: usize = Destination::Script.max_body_bytes();
 
 /// 页面脚本清单项（K5 T3）：解析完成点单处收集，文档序即执行序。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -419,9 +421,9 @@ fn fetch_resolved(
     }
 
     // ---- 阶段二：并发抓取（分块限流，按类别带响应体预算）----
-    let css_bytes = fetch_many(fetcher, &css_tasks, MAX_STYLESHEET_BODY_BYTES);
-    let image_bytes = fetch_many(fetcher, &image_tasks, MAX_IMAGE_BODY_BYTES);
-    let script_bytes = fetch_many(fetcher, &script_tasks, MAX_SCRIPT_BODY_BYTES);
+    let css_bytes = fetch_many(fetcher, &css_tasks, Destination::Style);
+    let image_bytes = fetch_many(fetcher, &image_tasks, Destination::Image);
+    let script_bytes = fetch_many(fetcher, &script_tasks, Destination::Script);
 
     // ---- 阶段三：成功者按绝对 URL 打包（图片解码在本线程完成）----
     let mut css = HashMap::new();
@@ -655,7 +657,7 @@ pub fn fetch_fonts(fetcher: &dyn NetworkFetcher, requests: &[FontRequest]) -> Ve
             urls.push(request.url.clone());
         }
     }
-    let bodies = fetch_many(fetcher, &urls, MAX_FONT_BODY_BYTES);
+    let bodies = fetch_many(fetcher, &urls, Destination::Font);
     requests
         .iter()
         .filter_map(|request| {
@@ -817,7 +819,7 @@ impl FaviconOrchestrator {
 fn fetch_many(
     fetcher: &dyn NetworkFetcher,
     urls: &[String],
-    max_body_bytes: usize,
+    destination: Destination,
 ) -> Vec<Option<Vec<u8>>> {
     let mut results: Vec<Option<Vec<u8>>> = Vec::with_capacity(urls.len());
     for chunk in urls.chunks(MAX_CONCURRENT_FETCHES) {
@@ -830,7 +832,12 @@ fn fetch_many(
                         method: Method::Get,
                         headers: Vec::new(),
                     };
-                    scope.spawn(move || fetch_ok(fetcher, &request, max_body_bytes))
+                    scope.spawn(move || {
+                        let response = fetcher.fetch_resource(&request, destination).ok()?;
+                        ((200..300).contains(&response.status)
+                            && response.body.len() <= destination.max_body_bytes())
+                        .then_some(response.body)
+                    })
                 })
                 .collect();
             handles

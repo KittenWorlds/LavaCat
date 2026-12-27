@@ -1,7 +1,9 @@
+mod broker;
 mod pool;
 mod recovery;
 use crate::protocol::{Bootstrap, Envelope, Request, Response};
 use crate::{ABI_VERSION, LayoutFrame, RunnerError, error};
+pub use broker::ResourceBroker;
 use ipc_channel::ipc::{self, IpcSender};
 pub use pool::BackgroundPool;
 use std::{
@@ -454,12 +456,28 @@ impl RunnerController {
 
     /// Commit a decoded response in an isolated HTML §8 page realm.
     pub fn open_page(&mut self, navigation: crate::Navigation) -> Result<PageUpdate, RunnerError> {
+        self.open_page_with_broker(navigation, &ResourceBroker::new()?)
+    }
+
+    /// Commit an HTML §8 page using a browser-owned Fetch §2.2.5 broker.
+    /// The caller may share the broker across separate navigation processes.
+    /// Its channels are issued only for this transaction; recovery is offline.
+    pub fn open_page_with_broker(
+        &mut self,
+        navigation: crate::Navigation,
+        broker: &ResourceBroker,
+    ) -> Result<PageUpdate, RunnerError> {
         if navigation.html.len() > lavacat_page::resources::MAX_DOCUMENT_BODY_BYTES * 3
-            || navigation.base_url.len() > 65536
+            || navigation.base_url.len() > crate::MAX_URL_BYTES
         {
             return Err(error("navigation exceeds budget"));
         }
-        let update = self.page_request(Request::Open(navigation))?;
+        let (scope, resources) = broker.begin(self.timeout)?;
+        let update = self.page_request(Request::Open {
+            navigation,
+            resources,
+        })?;
+        drop(scope);
         self.checkpoint = None;
         self.viewport = None;
         self.recovery = Some(recovery::Recovery::default());

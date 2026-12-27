@@ -100,6 +100,13 @@ jobs:
         run: |
           cargo build --locked -p lavacat-jsrunner --no-default-features --features quickjs --bin lavacat-jsrunner-quickjs
           cargo build --locked -p lavacat-jsrunner --no-default-features --features boa --bin lavacat-jsrunner-boa
+          for engine in quickjs boa; do
+            cargo tree --locked --prefix none -p lavacat-jsrunner --no-default-features --features "$engine" -e normal > "$engine-deps.txt"
+            if grep -E '^reqwest ' "$engine-deps.txt"; then
+              echo "The isolated $engine service must use the browser resource broker"
+              exit 1
+            fi
+          done
           export LAVACAT_TEST_RUNNER="$PWD/target/debug/lavacat-jsrunner-quickjs"
           if [ "$RUNNER_OS" = Windows ]; then
             export LAVACAT_TEST_RUNNER="$(cygpath -w "$LAVACAT_TEST_RUNNER.exe")"

@@ -27,11 +27,14 @@ pub use runtime::{RealmFactory, serve};
 mod snapshot;
 
 #[cfg(feature = "controller")]
-pub use controller::{BackgroundPool, PageUpdate, RunnerController};
+pub use controller::{BackgroundPool, PageUpdate, ResourceBroker, RunnerController};
 pub use snapshot::{LayoutFrame, LayoutNodeView};
 
+#[cfg(any(feature = "controller", feature = "service"))]
+const MAX_URL_BYTES: usize = 64 * 1024;
+
 /// Protocol ABI. A distribution must agree before a context can be created.
-pub const ABI_VERSION: u32 = 7;
+pub const ABI_VERSION: u32 = 8;
 /// The browser consolidates at most four inactive tabs in one process.
 pub const MAX_BACKGROUND_PAGES: usize = 4;
 /// Maximum simultaneously retained layout frames per process.

@@ -97,7 +97,7 @@ impl State {
     }
     fn handle(&mut self, request: Request) -> Result<Response, RunnerError> {
         match request {
-            Request::Open(_) | Request::Turn(_) if self.suspended => {
+            Request::Open { .. } | Request::Turn(_) if self.suspended => {
                 Err(error("runner is suspended"))
             }
             Request::Status => {
@@ -168,8 +168,11 @@ impl State {
                 self.browser = Some(page);
                 Ok(Response::Page(Box::new(reply)))
             }
-            Request::Open(nav) => {
-                let mut browser = Browser::open(nav, self.factory)?;
+            Request::Open {
+                navigation,
+                resources,
+            } => {
+                let mut browser = Browser::open(navigation, self.factory, resources)?;
                 let next = browser.turn(vec![], &mut self.publisher, &mut self.sequence)?;
                 self.page = None;
                 self.script = None;
