@@ -532,6 +532,44 @@ fn promise_microtasks_run_in_eval_checkpoint_before_timers() {
 }
 
 #[test]
+fn failed_engine_job_reports_its_own_error_and_preserves_later_jobs() {
+    let mut jsrt = plain_jsrt();
+    let message = assert_eval_runtime_error(
+        &mut jsrt,
+        r#"
+        queueMicrotask(() => { throw new Error("first job"); });
+        queueMicrotask(() => { document.getElementById("__log").textContent += "next"; });
+        "#,
+    );
+    assert_eq!(message, "first job");
+    assert_eq!(text_of(&jsrt, "__log"), "");
+    assert_eq!(jsrt.pump().unwrap(), PumpStatus::Idle);
+    assert_eq!(text_of(&jsrt, "__log"), "next");
+}
+
+#[test]
+fn unreadable_job_error_does_not_poison_the_next_checkpoint() {
+    let mut jsrt = plain_jsrt();
+    for thrown in [
+        "null",
+        "{ get message() { throw new Error('secondary'); } }",
+    ] {
+        let message = assert_eval_runtime_error(
+            &mut jsrt,
+            &format!("queueMicrotask(() => {{ throw {thrown}; }});"),
+        );
+        assert_eq!(message, "uncaught exception in engine job");
+        assert_eq!(
+            assert_eval_runtime_error(
+                &mut jsrt,
+                "queueMicrotask(() => { throw new Error('later'); });"
+            ),
+            "later"
+        );
+    }
+}
+
+#[test]
 fn promise_reaction_error_is_contained_and_pump_survives() {
     let mut jsrt = plain_jsrt();
     // 反应回调异常按 promise 语义拒绝派生 promise（偏差：unhandled rejection

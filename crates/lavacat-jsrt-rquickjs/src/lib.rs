@@ -2,7 +2,7 @@
 //!
 //! 实现 [`lavacat_dom::ScriptHost`] 接缝（K5 T2）：脚本编译执行（inline script
 //! 同步语义，`src` defer 档由 chrome T3 编排）、引擎微任务源
-//! （`execute_pending_job` 清到尽）、T1 [`DomRegistry`](lavacat_dom::DomRegistry)
+//! （`Ctx::drain_jobs` 清到尽）、T1 [`DomRegistry`](lavacat_dom::DomRegistry)
 //! 全清单绑定（`document` / 元素包装 / 事件门面 / setTimeout·setInterval，
 //! 见 [`lavacat_dom::DOM_BINDINGS`] 与 [`bindings`] 模块文档）。
 //!
@@ -19,10 +19,10 @@
 //! ## 偏差清单（v0）
 //!
 //! - 元素 / 事件为 shim 门面对象（见 [`lavacat_dom::DOM_BINDINGS`] 模块偏差清单）。
-//! - 引擎作业（promise）异常经 `execute_pending_job` 错误路径上抛为
-//!   [`ScriptErrorKind::Runtime`]，消息经 `Ctx::catch` 提取。
+//! - 引擎作业直接抛错时，经 `JobError::into_value` 读出异常，分类为
+//!   [`ScriptErrorKind::Runtime`]。剩余作业在下一个检查点继续。
 //! - eval 的 Syntax / Runtime 分类由 shim 的 `instanceof SyntaxError` 判定。
-//! - 未绑定：queueMicrotask / Event 构造器 / fetch / localStorage / worker /
+//! - `queueMicrotask` 由 QuickJS-NG 提供。未绑定：fetch / localStorage / worker /
 //!   ESM（T4 登记偏差）。
 //!
 //! # Errors
@@ -55,8 +55,6 @@ pub(crate) type WriteSlot = Rc<RefCell<Option<WriteSink>>>;
 struct EngineHost {
     // Persistent values must drop before the owning runtime (rquickjs contract).
     receiver: Option<capabilities::Receiver>,
-    /// 引擎运行时（微任务作业源）。
-    rt: Runtime,
     /// 引擎上下文（脚本与绑定所在全局）。
     ctx: Context,
     /// 绑定是否已装配（首次 eval时装配，闭包捕获 gate）。
@@ -146,16 +144,12 @@ impl ScriptHost for EngineHost {
     }
 
     fn run_microtasks(&mut self, _gate: &JsrtGate) -> Result<(), ScriptError> {
-        loop {
-            match self.rt.execute_pending_job() {
-                Ok(true) => continue,
-                Ok(false) => return Ok(()),
-                Err(job_exception) => {
-                    let message = bindings::job_exception_message(&job_exception.0);
-                    return Err(ScriptError::new(ScriptErrorKind::Runtime, message));
-                }
-            }
-        }
+        self.ctx.with(|ctx| {
+            ctx.drain_jobs().map_err(|error| {
+                let message = bindings::job_exception_message(&ctx, error);
+                ScriptError::new(ScriptErrorKind::Runtime, message)
+            })
+        })
     }
 }
 
@@ -189,14 +183,13 @@ impl Jsrt {
     ///
     /// 引擎初始化失败返回 [`JsrtError::Script`]（类别 [`ScriptErrorKind::Runtime`]）。
     pub fn new(document: lavacat_dom::Document) -> Result<Self, JsrtError> {
-        let (rt, ctx) = engine_init()?;
+        let ctx = engine_init()?;
         let write_slot = Rc::new(RefCell::new(None));
         Ok(Self {
             runtime: JsrtRuntime::new(
                 document,
                 Box::new(EngineHost {
                     receiver: None,
-                    rt,
                     ctx,
                     installed: false,
                     write_slot: Rc::clone(&write_slot),
@@ -213,14 +206,13 @@ impl Jsrt {
     ///
     /// 引擎初始化失败返回 [`JsrtError::Script`]。
     pub fn from_shared(document: Rc<RefCell<lavacat_dom::Document>>) -> Result<Self, JsrtError> {
-        let (rt, ctx) = engine_init()?;
+        let ctx = engine_init()?;
         let write_slot = Rc::new(RefCell::new(None));
         Ok(Self {
             runtime: JsrtRuntime::from_shared(
                 document,
                 Box::new(EngineHost {
                     receiver: None,
-                    rt,
                     ctx,
                     installed: false,
                     write_slot: Rc::clone(&write_slot),
@@ -239,14 +231,13 @@ impl Jsrt {
         document: lavacat_dom::Document,
         clock: Box<dyn Fn() -> u64>,
     ) -> Result<Self, JsrtError> {
-        let (rt, ctx) = engine_init()?;
+        let ctx = engine_init()?;
         let write_slot = Rc::new(RefCell::new(None));
         Ok(Self {
             runtime: JsrtRuntime::with_timer_clock(
                 document,
                 Box::new(EngineHost {
                     receiver: None,
-                    rt,
                     ctx,
                     installed: false,
                     write_slot: Rc::clone(&write_slot),
@@ -314,11 +305,10 @@ impl Jsrt {
     }
 }
 
-/// 引擎初始化：`Runtime` + 默认上下文。
-fn engine_init() -> Result<(Runtime, Context), JsrtError> {
+/// Context 持有所属 Runtime，绑定与微任务检查点共享同一上下文。
+fn engine_init() -> Result<Context, JsrtError> {
     let rt = Runtime::new().map_err(|error| engine_error("runtime init failed", error))?;
-    let ctx = Context::full(&rt).map_err(|error| engine_error("context init failed", error))?;
-    Ok((rt, ctx))
+    Context::full(&rt).map_err(|error| engine_error("context init failed", error))
 }
 
 #[cfg(test)]

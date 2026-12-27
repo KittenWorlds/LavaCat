@@ -462,16 +462,17 @@ fn register_all<'js>(
     Ok(())
 }
 
-/// JS 引擎作业异常的消息提取（[`rquickjs::Runtime::execute_pending_job`]
-/// 错误路径：异常仍挂在引擎上，经 `Ctx::catch` 取出读 `message`）。
-pub fn job_exception_message(context: &Context) -> String {
-    context.with(|ctx| {
-        let value = ctx.catch();
-        let message = value
-            .into_object()
-            .and_then(|object| object.get::<_, Option<String>>("message").ok().flatten());
-        message.unwrap_or_else(|| String::from("uncaught exception in engine job"))
-    })
+/// 已处于微任务检查点的运行时锁内，直接用当前上下文读取该作业的异常。
+pub(super) fn job_exception_message(ctx: &Ctx<'_>, error: rquickjs::JobError) -> String {
+    use rquickjs::CatchResultExt;
+
+    error
+        .into_value(ctx)
+        .ok()
+        .and_then(|value| value.into_object())
+        // message 可能是会抛错的 getter。消费二次异常，避免污染下一次检查点。
+        .and_then(|object| object.get::<_, String>("message").catch(ctx).ok())
+        .unwrap_or_else(|| String::from("uncaught exception in engine job"))
 }
 
 /// 事件监听器桥：按函数下标拉起 JS 监听器，回读干预标志写入派发中的事件。
