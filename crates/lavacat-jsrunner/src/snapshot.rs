@@ -29,11 +29,11 @@ pub(crate) struct LayoutNode {
     pub text: String,
 }
 
-/// Owns one immutable, refcounted shared-memory frame. It can outlive the runner;
-/// retained frames are never rewritten. No DOM or engine types cross this API.
+/// One immutable frame, shared by readers in this process. The private archive
+/// can outlive the runner. No DOM or engine types cross this API.
 #[derive(Clone)]
 pub struct LayoutFrame {
-    memory: Arc<IpcSharedMemory>,
+    memory: Arc<[u8]>,
     assets: Assets,
     lease: Option<Arc<Lease>>,
 }
@@ -121,7 +121,9 @@ impl LayoutFrame {
             return Err(error("layout frame exceeds budget"));
         }
         let frame = Self {
-            memory: Arc::new(memory),
+            // No rkyv view may borrow the sender's unsealed mapping. Copy
+            // once after the size check and validate these exact bytes.
+            memory: Arc::from(&memory[..]),
             assets,
             lease: None,
         };
@@ -198,7 +200,7 @@ impl LayoutFrame {
         let v = self.view().expect("validated frame");
         [v.width.to_native(), v.height.to_native()]
     }
-    /// Number of flat layout nodes, read directly from shared memory.
+    /// Number of flat layout nodes, read from the retained archive.
     pub fn node_count(&self) -> usize {
         self.view().expect("validated frame").nodes.len()
     }
@@ -221,7 +223,7 @@ impl LayoutFrame {
     }
 }
 
-/// Borrowed view into a validated shared-memory node (CSS box geometry only).
+/// Borrowed view into a validated archive node (CSS box geometry only).
 pub struct LayoutNodeView<'a> {
     node: &'a ArchivedLayoutNode,
 }
@@ -253,6 +255,32 @@ impl LayoutNodeView<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn published_frame_uses_private_storage_before_first_view() {
+        let snapshot = LayoutSnapshot {
+            abi: crate::ABI_VERSION,
+            sequence: 1,
+            width: 10.0,
+            height: 10.0,
+            display: Default::default(),
+            nodes: vec![LayoutNode {
+                node: 0,
+                parent: u32::MAX,
+                rect: [0.0; 4],
+                text: "retained".into(),
+            }],
+        };
+        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&snapshot).unwrap();
+        let memory = IpcSharedMemory::from_bytes(&bytes);
+        let incoming = memory.as_ptr();
+        let frame = LayoutFrame::new(memory, Assets::default()).unwrap();
+        assert_ne!(frame.memory.as_ptr(), incoming);
+        let reader = frame.clone();
+        assert!(Arc::ptr_eq(&frame.memory, &reader.memory));
+        drop(frame);
+        assert_eq!(reader.node(0).unwrap().text(), "retained");
+    }
+
     #[test]
     fn malformed_archives_and_invalid_parent_are_rejected() {
         assert!(

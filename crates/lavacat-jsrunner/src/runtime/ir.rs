@@ -1,4 +1,4 @@
-//! DOM IR exists only in the runner. The browser retains an opaque mapping.
+//! DOM IR exists only in the runner. The browser retains opaque private bytes.
 use crate::{MAX_SNAPSHOT_BYTES, RunnerError, error};
 use ipc_channel::ipc::IpcSharedMemory;
 use lavacat_dom::{

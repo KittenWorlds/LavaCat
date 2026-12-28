@@ -46,7 +46,7 @@ script hits the same deadline and the controller terminates and reaps it.
 For an engine switch the source remains suspended through candidate layout,
 checkpoint validation and a renderer readiness callback. A rejection resumes
 the source. A positive acknowledgement releases the old process immediately,
-while mapped frames stay valid until the final reader drops them. There is
+while retained frames stay valid until the final reader drops them. There is
 no fixed two-second sleep. A crash restarts the same distribution, retaining
 the previous committed checkpoint until a fresh frame and backup are ready.
 
@@ -60,7 +60,8 @@ inputs, device operations or frame publications are scheduled there. The
 source retires only after the destination acknowledges ownership. Failure
 resumes the foreground clock and leaves the original process available.
 
-The controller retains opaque recovery mappings per tab. Under memory
+The controller retains [private checkpoints](2026-12-13-shared-frames.md)
+per tab. Under memory
 pressure the pool can release its process and recreate it offline. A page
 returning to the foreground uses its original distribution. If it is the
 last page and that distribution matches the pool, the process can become

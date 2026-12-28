@@ -8,8 +8,8 @@ and OQ-8. A runner owns both layout and hit testing.
 
 A publisher has three credits, assigned in ring order. Each slot has a
 sequence and an immutable mapping. Publication is one IPC message sent only
-after the whole frame and asset batch exist. Concurrent readers pin their
-mapping with Arc. The last reader queues a (slot, sequence) acknowledgement
+after the whole frame and asset batch exist. Concurrent readers pin a private
+copy of the archive with Arc. The last reader queues a (slot, sequence) acknowledgement
 in a process-local channel. The next command carries the credits back, even
 for a heartbeat. Duplicated or stale releases fail. A fourth publication
 while three frames remain live returns backpressure. The publisher reuses
@@ -42,7 +42,7 @@ last-clone release, replacement and child termination.
 
 The DOM IR definition and graph validator are now private to the service build.
 Only that process serializes or reconstructs nodes. The controller retains an
-opaque, immutable shared mapping up to 16 MiB, replaced only on successful
+opaque, immutable archive up to 16 MiB, replaced only on successful
 export. The receiving process checks the rkyv archive and graph invariants
 before constructing any DOM nodes. A single bounded writer per child handles
 backpressure. The deadline covers the entire transaction, including a blocked
@@ -69,3 +69,33 @@ Run the library tests for invalid batches, sequence reuse, malformed frames
 and late acknowledgements, then run the native process and shared-frame
 pixel tests. The process test retains all three frames, checks backpressure,
 drops the final clone, and checks slot counts again before and after reuse.
+
+## Private browser storage with ABI 9 (#26 T4, T8)
+
+Shared memory remains the cross-process transport. The controller checks the
+16 MiB frame limit and copies the archive once into a process-private
+`Arc<[u8]>` before rkyv validation. The format already uses unaligned fields.
+All readers borrow these same validated bytes. Fonts and images already copy
+once into their own stores. Credit accounting still bounds retained frames to
+three per service. The transport and the copy can coexist during receipt.
+An OS seal is unavailable through this version of ipc-channel's public API.
+
+The controller holds opaque private bytes for DOM checkpoints, page state
+(up to 16 MiB each) and the original response pack (up to 64 MiB). Only the
+service decodes them. ABI 9 resends the pack on every save. A navigation's
+first accepted packet supplies its contents. Subsequent packets must report
+the same length and cannot replace the retained pack. This avoids scanning
+or copying up to 64 MiB on each timer checkpoint. A failed periodic save
+invalidates the state and keeps the pack. Opening a new document clears both.
+
+Restoring a page, handing it off or parking it in a pool creates fresh IPC
+mappings from the private bytes. A failed candidate never shares those
+mappings with a later recovery. The service still validates each import.
+This isolates retained data after receipt. Transport mapping, its initial
+contents and concurrent changes during the copy remain outside that guarantee.
+No Windows ACL or Linux sealing guarantee follows from this change.
+
+The library tests check storage identity, pack reuse and invalidation.
+The native process suite loads equally sized documents with distinct scripts,
+restarts each page and checks both frames after the controller exits. Also
+run the offline external script, background pool and last-reader tests.

@@ -1,8 +1,8 @@
 # JsRunner process prototype
 
-An optional API for one child process per page, with DOM+QuickJS+layout together
-and immutable shared-memory layout views in the controller. It does not replace
-the existing browser window or provide its full paint/input payload yet.
+The page process owns DOM, script execution and layout. The controller receives
+frames over shared memory, then validates and retains a bounded private copy.
+Readers share that copy until the last one releases the frame credit.
 
 ```rust,no_run
 use lavacat_jsrunner::RunnerController;
@@ -22,8 +22,9 @@ Build with `cargo build -p lavacat-jsrunner`. Run native IPC tests with
 Controller-only builds use `--no-default-features --features controller`.
 The executable's stdout is private bootstrap data, not a user CLI.
 
-Recovery/handoff retains DOM checkpoints, **not** JS heap, listener closures or
-timers. Scripts are not automatically replayed. Native IPC must be available;
-this is trusted-process crash isolation, not an OS security sandbox. Full scope
-and remaining issue #4 requirements are in
-`../../docs/decisions/2026-11-15-jsrunner-process-prototype.md`.
+The context API above restores DOM data without replaying scripts. Browser pages
+use an offline resource pack and bounded [page checkpoints](../../docs/decisions/2026-12-18-browser-runtime.md).
+The [shared frame protocol](../../docs/decisions/2026-12-13-shared-frames.md)
+keeps the controller's recovery copy private across process replacement.
+`RunnerController::spawn` assumes a trusted process. The Linux window requires
+[OS isolation](../../docs/decisions/2026-12-28-linux-page-isolation.md).

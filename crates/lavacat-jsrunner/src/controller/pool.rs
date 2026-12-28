@@ -1,10 +1,10 @@
 //! Consolidation policy for inactive pages. Keep one independent recovery
-//! mapping per tab so a single failed pool cannot invalidate other tabs.
-use super::{Isolation, LaunchPolicy, PageUpdate, RunnerController};
-use crate::{
-    MAX_BACKGROUND_PAGES, RunnerError, Usage, error,
-    protocol::{PageBackup, Request},
+//! checkpoint per tab so a single failed pool cannot invalidate other tabs.
+use super::{
+    Isolation, LaunchPolicy, PageUpdate, RunnerController,
+    recovery::{Backup, Recovery},
 };
+use crate::{MAX_BACKGROUND_PAGES, RunnerError, Usage, error, protocol::Request};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -14,7 +14,7 @@ use std::{
 struct Parked {
     engine: String,
     executable: PathBuf,
-    backup: PageBackup,
+    backup: Backup,
 }
 
 /// Inactive tabs share one process with a separate HTML arena, engine realm
@@ -47,7 +47,7 @@ impl BackgroundPool {
             tabs: BTreeMap::new(),
         }
     }
-    /// Number of inactive arenas, including suspended recovery mappings.
+    /// Number of inactive arenas, including suspended checkpoints.
     pub fn len(&self) -> usize {
         self.tabs.len()
     }
@@ -63,7 +63,7 @@ impl BackgroundPool {
     fn store(runner: &mut RunnerController, id: u64, slot: &Parked) -> Result<(), RunnerError> {
         runner.ack(Request::Park {
             tab: id,
-            backup: slot.backup.clone(),
+            backup: slot.backup.transfer()?,
             same_engine: runner.engine() == slot.engine,
         })
     }
@@ -110,7 +110,7 @@ impl BackgroundPool {
                 backup: source
                     .recovery
                     .as_ref()
-                    .and_then(|r| r.backup.clone())
+                    .and_then(Recovery::backup)
                     .ok_or_else(|| error("page has no checkpoint"))?,
             };
             Self::store(self.resident()?, id, &slot)?;
@@ -140,7 +140,7 @@ impl BackgroundPool {
             && slot.executable == self.executable
             && let Some(mut runner) = self.runner.take()
             && let Ok(update) = runner.page_request(Request::Promote(id))
-            && runner.save_page().is_ok()
+            && runner.save_restored(&slot.backup).is_ok()
         {
             self.tabs.remove(&id);
             return Ok((runner, update));
@@ -154,15 +154,15 @@ impl BackgroundPool {
             return Err(error("foreground distribution changed"));
         }
         let update = runner.page_request(Request::RestorePage {
-            backup: slot.backup.clone(),
+            backup: slot.backup.transfer()?,
             same_engine: true,
         })?;
-        runner.save_page()?;
+        runner.save_restored(&slot.backup)?;
         self.remove(id);
         Ok((runner, update))
     }
 
-    /// Discard an inactive tab and its recovery mapping (HTML §7.3).
+    /// Discard an inactive tab and its private checkpoint (HTML §7.3).
     pub fn remove(&mut self, id: u64) -> bool {
         if self.tabs.remove(&id).is_none() {
             return false;

@@ -12,7 +12,7 @@ use std::{
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::Child,
-    sync::mpsc,
+    sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
@@ -35,7 +35,7 @@ pub struct RunnerController {
     reader: Option<std::thread::JoinHandle<()>>,
     engine: String,
     version: String,
-    checkpoint: Option<ipc::IpcSharedMemory>,
+    checkpoint: Option<Arc<[u8]>>,
     viewport: Option<[f32; 2]>,
     suspended: bool,
     recovery: Option<recovery::Recovery>,
@@ -351,7 +351,7 @@ impl RunnerController {
             Response::Checkpoint(snapshot)
                 if !snapshot.is_empty() && snapshot.len() <= crate::MAX_SNAPSHOT_BYTES =>
             {
-                self.checkpoint = Some(snapshot);
+                self.checkpoint = Some(Arc::from(&snapshot[..]));
                 Ok(())
             }
             _ => Err(error("expected DOM checkpoint")),
@@ -400,7 +400,7 @@ impl RunnerController {
             .ok_or_else(|| error("no recovery checkpoint"))?;
         let mut replacement =
             Self::spawn_with_isolation(&self.executable, self.timeout, self.policy.clone())?;
-        replacement.ack(Request::Import(snapshot.clone()))?;
+        replacement.ack(Request::Import(recovery::transfer(&snapshot)?))?;
         if let Some([width, height]) = self.viewport {
             replacement.layout(width, height)?;
         }
@@ -431,7 +431,7 @@ impl RunnerController {
                 .ok_or_else(|| error("no handoff snapshot"))?;
             let mut candidate =
                 Self::spawn_with_isolation(executable, self.timeout, self.policy.clone())?;
-            candidate.ack(Request::Import(snapshot.clone()))?;
+            candidate.ack(Request::Import(recovery::transfer(&snapshot)?))?;
             if let Some([width, height]) = self.viewport {
                 candidate.layout(width, height)?;
             }

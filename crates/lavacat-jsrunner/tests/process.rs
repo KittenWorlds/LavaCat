@@ -716,6 +716,28 @@ fn browser_recovers_external_scripts_offline_and_switches_only_after_render_acce
 }
 
 #[test]
+fn equally_sized_navigations_keep_separate_scripts_and_retained_frames() {
+    let mut runner = controller();
+    let mut readers = Vec::new();
+    for label in ["first", "later"] {
+        let html = format!(
+            "<p id=out>waiting</p><script>document.addEventListener('keydown', () => \
+             document.getElementById('out').textContent = '{label}')</script>"
+        );
+        runner.open_page(nav(&html)).unwrap();
+        runner.terminate();
+        runner.recover_page().unwrap();
+        let update = runner.turn(vec![key(1, "x", KeyAction::None)]).unwrap();
+        let frame = update.frame.unwrap();
+        assert!(text(&frame).contains(label));
+        readers.push(frame);
+    }
+    drop(runner);
+    assert!(text(&readers[0]).contains("first"));
+    assert!(text(&readers[1]).contains("later"));
+}
+
+#[test]
 fn browser_restores_scroll_selection_and_media_without_replaying_events() {
     let mut runner = controller();
     let opened=runner.open_page(nav(r#"

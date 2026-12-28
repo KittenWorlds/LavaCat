@@ -271,7 +271,7 @@ pub(crate) struct PageReply {
     pub effects: PageEffects,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub(crate) struct PageBackup {
     pub resources: IpcSharedMemory,
     pub state: IpcSharedMemory,
