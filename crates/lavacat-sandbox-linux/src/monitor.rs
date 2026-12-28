@@ -123,6 +123,22 @@ enum Event {
     Stop(Limit),
 }
 
+impl Event {
+    fn limit(&self, signal: Option<i32>, exhausted: bool) -> Option<Limit> {
+        // Linux can release the address space before reporting pidfd
+        // readiness. In that window /proc has no RSS. A CPU sample taken
+        // before any supervisor signal is stronger evidence than missing RSS.
+        match self {
+            Self::Stop(Limit::Resident) => Some(Limit::Resident),
+            _ if exhausted && matches!(signal, Some(libc::SIGXCPU | libc::SIGKILL)) => {
+                Some(Limit::Cpu)
+            }
+            Self::Stop(limit) => Some(*limit),
+            _ => None,
+        }
+    }
+}
+
 fn observe(child: Pid, page: &rustix::fd::OwnedFd) -> Result<Event, Error> {
     let lease = io::stdin();
     let mut fds = [
@@ -179,12 +195,8 @@ pub(super) fn wait_for_page(child: Pid) -> Result<Option<Limit>, Error> {
         .map_err(|_| Error::Launch)?
         .ok_or(Error::Launch)?;
     let event = event?;
-    if let Event::Stop(limit) = event {
+    if let Some(limit) = event.limit(status.terminating_signal(), exhausted) {
         return Ok(Some(limit));
-    }
-    let signal = status.terminating_signal();
-    if matches!(signal, Some(libc::SIGXCPU | libc::SIGKILL)) && exhausted {
-        return Ok(Some(Limit::Cpu));
     }
     if event == Event::Closed || status.exit_status() == Some(0) {
         Ok(None)
@@ -196,6 +208,26 @@ pub(super) fn wait_for_page(child: Pid) -> Result<Option<Limit>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loss_of_rss_during_cpu_exit_does_not_hide_confirmed_exhaustion() {
+        let missing = Event::Stop(Limit::Unavailable);
+        let killed = Some(libc::SIGKILL);
+        assert_eq!(missing.limit(killed, true), Some(Limit::Cpu));
+        assert_eq!(missing.limit(Some(libc::SIGXCPU), true), Some(Limit::Cpu));
+        assert_eq!(missing.limit(killed, false), Some(Limit::Unavailable));
+        assert_eq!(missing.limit(None, true), Some(Limit::Unavailable));
+        assert_eq!(
+            missing.limit(Some(libc::SIGTERM), true),
+            Some(Limit::Unavailable)
+        );
+        assert_eq!(
+            Event::Stop(Limit::Resident).limit(killed, true),
+            Some(Limit::Resident)
+        );
+        assert_eq!(Event::Exited.limit(killed, false), None);
+        assert_eq!(Event::Closed.limit(killed, false), None);
+    }
 
     #[test]
     fn reads_high_water_in_bytes_and_rejects_missing_or_ambiguous_evidence() {
