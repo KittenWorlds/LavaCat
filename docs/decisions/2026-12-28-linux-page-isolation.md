@@ -45,14 +45,19 @@ MSRV 1.65，无新增传递包）。其裸系统调用需要调用方保证指�
 ## 启动与回收
 
 1. 浏览器校验发行包，清空监督进程的继承环境，保留 stdin 控制管道和 stdout
-   引导管道。监督进程先在单线程调用
+   引导管道。监督进程先用 `O_PATH | O_CLOEXEC` 固定 `/proc/self/exe`
+   对应的已验证 ELF 文件，再在单线程调用
    [unshare(2)](https://man7.org/linux/man-pages/man2/unshare.2.html)
    创建 user、mount、net、PID 命名空间。通过
    [namespaces(7)](https://man7.org/linux/man-pages/man7/namespaces.7.html)
    规定的 procfs 符号链接核对前三者的类型和 inode 变化。保持网络未配置，
    不改变宿主挂载，不写 UID 映射，不调整宿主安全策略。
 2. [PID 命名空间](https://man7.org/linux/man-pages/man7/pid_namespaces.7.html)
-   只影响后续子进程。监督进程从 `/proc/self/exe` 启动首个子进程。利用
+   只影响后续子进程。Ubuntu 原生探针在切换命名空间后重新执行
+   `/proc/self/exe` 时曾返回 EACCES。改用
+   [execveat(2)](https://man7.org/linux/man-pages/man2/execveat.2.html)
+   的 `AT_EMPTY_PATH` 执行已固定的映像，由内核复核执行权限，失败不回退。
+   仅使用固定参数与四项隔离目录配置，映像描述符随 exec 关闭。利用
    [close_range(2)](https://man7.org/linux/man-pages/man2/close_range.2.html)
    设置 CLOEXEC，移除非标准描述符。设置 no_new_privs 和
    [父进程死亡信号](https://man7.org/linux/man-pages/man2/pr_set_pdeathsig.2const.html)。
@@ -65,7 +70,7 @@ MSRV 1.65，无新增传递包）。其裸系统调用需要调用方保证指�
    清理后重新解析。文档各自拥有字体集合，避免跨文档共享 @font-face 注册。
    缺少可用系统字体时停止。用户私有字体与自定义目录不作为沙箱启动依赖。
 4. 页面须是新命名空间内的 PID 1。seccomp TSYNC 安装允许列表后，
-   打开当前目录、工作区 `Cargo.toml`、原先可读的自身映像、建立 IPv4 /
+   打开当前目录、工作区 `Cargo.toml`、自身映像、原先可读的进程状态、建立 IPv4 /
    IPv6 / Unix socket 及 fork 式 clone 都必须返回 EPERM。保留已有通道收发、
    匿名 Unix seqpacket 对、memfd、内存分配、非可执行映射和受限的线程创建。
    [clone3](https://man7.org/linux/man-pages/man2/clone.2.html) 的参数为指针，

@@ -240,9 +240,10 @@ pub(super) fn seal() -> Result<(), Error> {
     // Use an existing, readable file as a positive control. Also require
     // EPERM for the workspace path, even when the package runs elsewhere.
     // Never open a file selected by the launch directory before sealing.
-    fs::File::open("/proc/self/exe").map_err(|_| Error::Verification)?;
+    fs::File::open("/proc/self/status").map_err(|_| Error::Verification)?;
     install()?;
-    if !open_blocked(c"/proc/self/exe")
+    if !open_blocked(c"/proc/self/status")
+        || !open_blocked(c"/proc/self/exe")
         || !open_blocked(c"Cargo.toml")
         || !open_blocked(c".")
         || !fork_blocked()

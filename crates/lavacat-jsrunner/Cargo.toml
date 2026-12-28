@@ -17,7 +17,7 @@ boa = ["service", "dep:lavacat-jsrt-boa"]
 service = ["dep:lavacat-sandbox-linux", "dep:serde_json", "dep:sha2", "lavacat-page/session", "lavacat-page/selection", "dep:lavacat-html", "dep:lavacat-network", "dep:lavacat-css", "dep:lavacat-layout"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
-lavacat-sandbox-linux = { path = "../lavacat-sandbox-linux", version = "0.1.1", optional = true }
+lavacat-sandbox-linux = { path = "../lavacat-sandbox-linux", version = "0.1.2", optional = true }
 
 [dependencies]
 semver = { version="1.0.28", optional=true }

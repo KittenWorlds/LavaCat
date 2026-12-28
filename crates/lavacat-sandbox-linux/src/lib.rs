@@ -5,7 +5,10 @@
 
 use std::{
     fs, io,
-    os::unix::process::CommandExt,
+    os::{
+        fd::AsRawFd,
+        unix::{fs::OpenOptionsExt, process::CommandExt},
+    },
     process::{Child, Command, Stdio},
 };
 
@@ -45,7 +48,13 @@ pub enum Error {
     Verification,
     /// A hard or soft limit could not be enforced.
     Limits,
-    /// Could not start, supervise or reap the child.
+    /// Could not pin the running image before the namespace transition.
+    Image(i32),
+    /// Child setup or execution failed before the application entry point.
+    Spawn(i32),
+    /// The isolated page stopped before successful completion.
+    ChildExit(Option<i32>),
+    /// Could not supervise or reap the child.
     Launch,
     /// Installation or a live negative check failed.
     Filter,
@@ -137,6 +146,14 @@ fn limits() -> Result<(), Error> {
 /// # Errors
 /// Any failed isolation step, launch failure or unsuccessful exit is fatal.
 pub fn supervise() -> Result<(), Error> {
+    // Pin the exact image while still in the original mount namespace.
+    // O_PATH holds no read capability. The descriptor closes on successful
+    // exec. No pathname lookup or second installation check in the child.
+    let image = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_CLOEXEC)
+        .open("/proc/self/exe")
+        .map_err(|err| Error::Image(err.raw_os_error().unwrap_or(0)))?;
     let before = namespace_ids(false)?;
     let flags = libc::CLONE_NEWUSER | libc::CLONE_NEWNS | libc::CLONE_NEWPID | libc::CLONE_NEWNET;
     // SAFETY: unshare takes only flags and affects this disposable process.
@@ -151,15 +168,12 @@ pub fn supervise() -> Result<(), Error> {
         }
     }
     limits()?;
-    // Reopen the same executable, not a path which could be replaced after
-    // discovery. Only the child writes the controller's bootstrap line.
+    let stage = std::ffi::CString::new(PAGE).map_err(|_| Error::Launch)?;
+    // Command supplies the stdio setup, exec-error channel and Child reaper.
+    // The pre-exec hook always replaces the image or returns an error. There
+    // is no fallback to the nominal path or to a less restricted service.
     let mut cmd = Command::new("/proc/self/exe");
-    cmd.args(["--lavacat-jsrunner", PAGE])
-        .env_clear()
-        .env("HOME", "/nonexistent")
-        .env("XDG_CONFIG_HOME", "/nonexistent")
-        .env("XDG_DATA_HOME", "/nonexistent")
-        .env("XDG_CACHE_HOME", "/nonexistent")
+    cmd.env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
         .stderr(Stdio::null());
@@ -167,7 +181,7 @@ pub fn supervise() -> Result<(), Error> {
     // CLOEXEC preserves Rust's exec error pipe until exec and removes all other
     // inherited non-stdio handles before the trusted page entry runs.
     unsafe {
-        cmd.pre_exec(|| {
+        cmd.pre_exec(move || {
             if libc::syscall(
                 libc::SYS_close_range,
                 3_u32,
@@ -191,10 +205,38 @@ pub fn supervise() -> Result<(), Error> {
             {
                 return Err(io::Error::last_os_error());
             }
-            Ok(())
+            // SAFETY: image and stage are owned by the closure. Both pointer
+            // vectors contain live NUL-terminated strings, followed by NULL.
+            // Linux checks execute permission on the pinned ELF file and
+            // closes all CLOEXEC descriptors when installing the new image.
+            let args = [
+                c"lavacat-page".as_ptr(),
+                c"--lavacat-jsrunner".as_ptr(),
+                stage.as_ptr(),
+                std::ptr::null(),
+            ];
+            let env = [
+                c"HOME=/nonexistent".as_ptr(),
+                c"XDG_CONFIG_HOME=/nonexistent".as_ptr(),
+                c"XDG_DATA_HOME=/nonexistent".as_ptr(),
+                c"XDG_CACHE_HOME=/nonexistent".as_ptr(),
+                std::ptr::null(),
+            ];
+            libc::syscall(
+                libc::SYS_execveat,
+                image.as_raw_fd(),
+                c"".as_ptr(),
+                args.as_ptr(),
+                env.as_ptr(),
+                libc::AT_EMPTY_PATH,
+            );
+            Err(io::Error::last_os_error())
         });
     }
-    let mut child = cmd.spawn().map_err(|_| Error::Launch)?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| Error::Spawn(err.raw_os_error().unwrap_or(0)))?;
+    drop(cmd);
     let result = wait_for_page(&mut child);
     // Reap the PID-namespace init ourselves. A host container's PID 1
     // might never reap orphans. The page has no copy of this control pipe.
@@ -211,7 +253,10 @@ fn wait_for_page(child: &mut Child) -> Result<(), Error> {
     };
     loop {
         if let Some(status) = child.try_wait().map_err(|_| Error::Launch)? {
-            return status.success().then_some(()).ok_or(Error::Launch);
+            return status
+                .success()
+                .then_some(())
+                .ok_or(Error::ChildExit(status.code()));
         }
         // SAFETY: one live pollfd. Any input, EOF or hang-up closes the
         // controller's lease. Periodically check for an early page exit too.

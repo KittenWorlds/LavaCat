@@ -9,7 +9,11 @@ use std::process::Command;
 #[test]
 fn enforces_limits_in_the_actual_namespaced_child() {
     let executable = env!("CARGO_BIN_EXE_lavacat-linux-probe");
-    let output = Command::new(executable).output().expect("start test probe");
+    let output = Command::new(executable)
+        .env("LAVACAT_PROBE_SENTINEL", "ignored")
+        .env("HOME", "/unused-profile")
+        .output()
+        .expect("start test probe");
     if !output.status.success()
         && std::env::var_os("LAVACAT_REQUIRE_LINUX_SANDBOX").is_none()
         && output.stderr == b"kernel denied namespaces\n"

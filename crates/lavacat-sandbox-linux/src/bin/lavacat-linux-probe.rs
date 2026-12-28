@@ -5,6 +5,15 @@ fn main() {
     use lavacat_sandbox_linux::{self as sandbox, Error};
     let arg = std::env::args_os().nth(2);
     if arg.as_deref() == Some(std::ffi::OsStr::new(sandbox::PAGE)) {
+        if std::env::var_os("LAVACAT_PROBE_SENTINEL").is_some()
+            || ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"]
+                .iter()
+                .any(|key| {
+                    std::env::var_os(key).as_deref() != Some(std::ffi::OsStr::new("/nonexistent"))
+                })
+        {
+            std::process::exit(3);
+        }
         if sandbox::seal().is_err()
             || std::thread::Builder::new()
                 .stack_size(32 * 1024 * 1024)
