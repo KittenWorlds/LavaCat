@@ -347,7 +347,7 @@ fn run(sid: &Sid, exe_wide: &[u16], cmdline: &mut [u16]) -> Result<ProbeReport, 
     startup.StartupInfo.hStdError = write.0;
     startup.StartupInfo.hStdInput = input.as_raw_handle();
     startup.lpAttributeList = attrs.as_ptr();
-    let env = [0u16; 2];
+    let env = profile::environment(sid)?;
     let mut info = PROCESS_INFORMATION::default();
     // SAFETY: UTF-16 buffers are NUL-terminated, environment is double-NUL,
     // the extended startup structure and its attribute list remain alive.

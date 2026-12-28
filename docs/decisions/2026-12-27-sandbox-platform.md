@@ -36,7 +36,9 @@ Windows 探针复用锁文件已有的 `windows-sys` 与 `tempfile 3.27.0`。
    新建的配置。遇到现有配置时不调用删除。用
    [启动属性列表](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute)
    同时设置空能力集、禁止创建子进程、专用 Job 和仅含空输入与报告写端的句柄列表。
-   传入空的 Unicode 环境块，不继承宿主环境。
+   传入专用 Unicode 环境块。`GetSystemWindowsDirectoryW` 提供
+   `SystemRoot` 和 `windir`，`GetAppContainerFolderPath` 提供
+   `LOCALAPPDATA` 和其下的临时目录 `TEMP`、`TMP`。不复制宿主环境。
 2. [Job](https://learn.microsoft.com/windows/win32/procthread/job-objects)
    限制单进程提交内存 512 MiB、活跃进程 1 个、单进程用户态 CPU 60 秒。
    启用最后一个句柄关闭时终止，逐项回读，数值必须相等。
