@@ -11,9 +11,10 @@
 | Windows | AppContainer（空能力集）+ Job object | `windows-sys 0.61.2`（已在 `lavacat-webauthn-native` 使用，MIT/Apache-2.0，已在 `Cargo.lock` 与 `deny.toml` 白名单内） | 直接映射 Win32 原语，无新依赖、无传递依赖扩张；`windows` 高级封装体积大且绑定覆盖不到 `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` 的细粒度控制 |
 | Linux（下一任务） | seccomp-bpf 允许列表 + user/mount/pid/net namespace | `libc 0.2`（已在锁文件）、直接 `SYS_seccomp` | 只需一份小型系统调用允许列表；不引入 `libseccomp`（C 依赖 + LGPL/额外 unsafe 面）、`seccompiler`/`sandbox` 等维护面更大的 crate |
 
-**没有新增外部 crate**；Windows 侧仅给既有 `windows-sys` 增加 feature
-（`Win32_Security_Isolation`、`Win32_System_JobObjects` 等），仍按 ADR 纪律记录
-边界与「为什么不是别的」。
+Windows 探针复用锁文件已有的 `windows-sys` 与 `tempfile 3.27.0`。
+后者许可证为 MIT 或 Apache-2.0，用于创建独占的合成文件及测试目录，
+自动清理正常退出路径。标准库没有带自动清理和随机名称的等效 API。
+临时文件只用于验收，不保存页面、凭据或其他用户数据。
 
 ## 放置位置与 unsafe 边界
 
@@ -26,47 +27,48 @@
 
 ## Windows 强制机制
 
-1. `DeriveAppContainerSidFromAppContainerName("LavaCatPageProbe")` 派生 SID；
-   `SECURITY_CAPABILITIES` 的 `Capabilities = NULL, CapabilityCount = 0`，
-   即**不授予任何通用能力**。
-2. `CreateJobObjectW` + `SetInformationJobObject(JobObjectExtendedLimitInformation)`：
-   单进程内存 512 MiB、活跃进程数 2、单进程 CPU 60 s、`KILL_ON_JOB_CLOSE`；
-   随即 `QueryInformationJobObject` **回读生效上限**逐项校验。
-3. `STARTUPINFOEXW` + `UpdateProcThreadAttribute(
-   PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES)` + `CreateProcessW(
-   EXTENDED_STARTUPINFO_PRESENT)`，`AssignProcessToJobObject` 绑定子进程；
-   子进程通过继承的匿名管道回传单行机器可读自检结果，父进程有 10 s 截止期。
-4. 子进程自检三项：`GetTokenInformation(TokenIsAppContainer)`、
-   `IsProcessInJob`、`WSAStartup` 后 `socket(AF_INET, SOCK_STREAM, 0)` 必须返回
-   `INVALID_SOCKET`。四项（含 Job 回读）与退出码 0 全部满足才算
-   `ProbeReport::enforced()`；任一失败或超时即 fail-closed。
+探针只验证当前宿主机上运行的专用程序。页面进程接收内容前仍需独立核验。
+启动失败或证据缺失时拒绝加载，不能借用其他进程或历史运行的成功结论。
 
-错误类型只携带静态阶段名与 Win32/HRESULT 数值码，不回显宿主机路径或系统错误文本。
+1. 父进程为专用程序派生 `LavaCatPageProbe` SID。用
+   [启动属性列表](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute)
+   同时设置空能力集、禁止创建子进程、专用 Job 和仅含空输入与报告写端的句柄列表。
+   传入空的 Unicode 环境块，不继承宿主环境。
+2. [Job](https://learn.microsoft.com/windows/win32/procthread/job-objects)
+   限制单进程提交内存 512 MiB、活跃进程 1 个、单进程用户态 CPU 60 秒。
+   启用最后一个句柄关闭时终止，逐项回读，数值必须相等。
+3. 以挂起方式创建。父进程检查成员归属为本次 Job，并用
+   [GetTokenInformation](https://learn.microsoft.com/windows/win32/api/securitybaseapi/nf-securitybaseapi-gettokeninformation)
+   核对 AppContainer 标记、实际 SID 和能力数。确认后才恢复主线程。
+4. 父进程先确认自己能打开工作目录中的新建文件、能连上专用 IPv4 回环监听器。
+   子进程确认自身令牌，再尝试读同一文件、派生同一探针副本、连接同一端口。
+   文件必须返回访问拒绝，派生必须返回访问拒绝或子进程策略拦截，连接必须返回
+   `WSAEACCES`。连接被拒、超时、文件不存在或普通进程错误均不算通过。
+5. 等待上限 10 秒。父进程只读取有界单行报告，要求结果和退出状态一致。
+   失败时只报告阶段和数值错误码，不回显路径、文件内容和环境。
 
-## ACL 预配（安装阶段职责）
+## 文件权限与验收
 
-AppContainer 令牌默认不含 `BUILTIN\Users`，因此 runner 二进制及其祖先目录
-必须有 AppContainer SID 的读/遍历 ACE。Windows 上修改盘符根目录 ACL 需要管理员
-权限，故拆分两步：
+`probe_with` 不预配权限。`provision <exe>` 只对显式指定的普通可执行文件，
+通过同一已打开句柄给探针 SID 添加读取和执行权限。拒绝目录、重解析点、
+多硬链接文件及空 DACL 指针。不遍历和修改祖先目录，不请求提权。
+如宿主不允许启动，保留拒绝结果，不应放宽磁盘根目录或工作区的 ACL。
 
-- **`lavacat-sandbox-probe provision <exe>`**：要求已提权
-  （`TokenElevation`），为可执行文件追加读/执行 ACE、为全部祖先目录追加读/遍历
-  ACE；未提权直接返回 `needs_elevation`，绝不静默降级。生产安装器在安装阶段调用。
-- **`probe_with(<exe>)`**：只读探测，不修改根目录 ACL；对祖先目录做尽力尝试，
-  真正的判定来自 `CreateProcessW` 与子进程三项 OS 自检。若无法穿越目录，
-  返回 `create_process` 错误并按可信边界 ADR D1 拒绝加载不可信内容。
+Windows CI 对专门创建的临时副本执行以下命令，运行库调用和命令行两条路径。
+命令行验收在独立目录运行，检查父进程标志变量没有传入。可选的
+`LAVACAT_SANDBOX_PROVISIONED` 和 `LAVACAT_SANDBOX_PROBE_EXE`
+用于额外检查已部署的受信探针，不能跳过临时副本验收。
 
-验收：提权预配后以 `LAVACAT_SANDBOX_PROVISIONED=1`（可选
-`LAVACAT_SANDBOX_PROBE_EXE`）运行 `cargo test -p lavacat-sandbox-native`；
-未预配的开发机测试钉住 fail-closed 行为（不得报告 `enforced()`）。
+```powershell
+cargo test --locked --release -p lavacat-sandbox-native -- --nocapture
+```
 
-## 当前实机状态
+## 已知限制
 
-在 Windows 开发机上已验证：AppContainer SID 派生成功、Job object 设定与回读
-校验通过、未提权时 `provision` 明确返回 `needs_elevation`、`probe_with`
-在未预配 ACL 的二进制上 fail-closed。因当前令牌未提权且系统盘根目录无
-AppContainer 遍历 ACE，最终 AppContainer 子进程自检需由架构师执行一次提权
-`provision` 后复测；在此之前**不宣布 Windows 探针通过**。
+需要支持嵌套 Job、启动属性及子进程策略的 Windows 版本。探针验证了继承
+句柄列表的配置，尚未对进程使用中的全部句柄设置数量上限。
+实际页面的 IPC、资源映射 ACL、字体及 GPU 路径不在此探针内。
+本机回环探测只覆盖这个连接，不能单独证明所有网络路径均受限制。
 
 ## 非目标
 

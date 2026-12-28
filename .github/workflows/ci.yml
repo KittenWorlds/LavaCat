@@ -77,6 +77,10 @@ jobs:
             fonts-noto-cjk
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Verify the AppContainer token, Job limits and OS denials on a private copy
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        run: cargo test --locked --release -p lavacat-sandbox-native -- --nocapture
       - run: cargo test --workspace
       - name: Media clocks and bounded sources
         run: cargo test --locked -p lavacat-media --all-features

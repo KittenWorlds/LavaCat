@@ -1,5 +1,5 @@
 //! 平台沙箱强制探针可执行文件。
-//! 无参数：用自身作为子进程执行探针；`provision <exe>`：提权预配 ACL；
+//! 无参数：用自身作为子进程执行探针；`provision <exe>`：只预配指定文件的 ACL；
 //! `<exe>`：对指定可执行文件执行探针。
 fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
@@ -16,9 +16,12 @@ fn main() {
             }
         }
     }
+    if args.get(1).is_some_and(|arg| arg == "--grandchild") {
+        return;
+    }
     if args
-        .iter()
-        .any(|arg| arg == lavacat_sandbox_native::CHILD_ARG)
+        .get(1)
+        .is_some_and(|arg| arg == lavacat_sandbox_native::CHILD_ARG)
     {
         std::process::exit(i32::from(!lavacat_sandbox_native::child_self_check()));
     }

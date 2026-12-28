@@ -1,6 +1,6 @@
 [package]
 name = "lavacat-sandbox-native"
-version = "0.1.0"
+version = "0.1.1"
 description = "OS-level sandbox primitives and enforcement probe for page processes"
 edition.workspace = true
 license.workspace = true
@@ -8,6 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+tempfile = "3.27.0"
 windows-sys = { version = "0.61.2", features = [
   "Win32_Foundation",
   "Win32_Networking_WinSock",
@@ -18,4 +19,5 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_System_JobObjects",
   "Win32_System_Pipes",
   "Win32_System_Threading",
+  "Win32_System_WindowsProgramming",
 ] }

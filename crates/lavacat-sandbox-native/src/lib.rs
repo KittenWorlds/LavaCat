@@ -2,7 +2,7 @@
 //!
 //! 决策见 `docs/decisions/2026-12-27-trust-boundary.md` 与
 //! `docs/decisions/2026-12-27-sandbox-platform.md`。本 crate 只回答「内核是否
-//! 真的执行了 AppContainer / Job object 限制」，不解析内容、不发网络请求。
+//! 真的执行了 AppContainer / Job object 限制」。只用合成文件和本机回环监听器。
 //! 所有公开 API 均为安全函数；原生句柄与 SID 在内部构造与释放。
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -14,15 +14,19 @@ mod linux;
 #[cfg(windows)]
 mod windows;
 
-/// 探针结果：四项全部为 true 才允许加载不可信内容。
+/// 探针结果。只描述这次测试，不能代替实际页面进程的启动检查。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProbeReport {
     /// 子进程令牌带 `TokenIsAppContainer`。
     pub app_container: bool,
     /// 子进程确实被分配给带上限的 Job object。
     pub job_assigned: bool,
-    /// AppContainer 内创建 TCP socket 被拒绝。
+    /// AppContainer 连接已知可达的本地 TCP 监听器时被拒绝。
     pub socket_denied: bool,
+    /// 无法读取本次测试在工作区新建的临时文件。
+    pub workspace_denied: bool,
+    /// 无法派生另一进程。
+    pub child_process_denied: bool,
     /// Job object 回读的内存 / 进程数 / CPU 上限与设定一致。
     pub job_limits_verified: bool,
     /// 探针子进程退出码（0 表示子进程自检通过）。
@@ -30,11 +34,13 @@ pub struct ProbeReport {
 }
 
 impl ProbeReport {
-    /// 四项 OS 强制条件是否全部满足。
+    /// OS 强制条件和子进程自检是否全部满足。
     pub fn enforced(&self) -> bool {
         self.app_container
             && self.job_assigned
             && self.socket_denied
+            && self.workspace_denied
+            && self.child_process_denied
             && self.job_limits_verified
             && self.child_exit_code == 0
     }
@@ -51,6 +57,8 @@ pub enum SandboxError {
     HResult(i32),
     /// 子进程输出或本地路径不可用，不回显路径。
     Protocol(&'static str),
+    /// 探针拒绝项不符合预期，仅报告文件、进程与回环连接的 OS 错误码。
+    ChildChecks(u32, u32, u32),
     /// 当前平台尚无沙箱后端。
     UnsupportedPlatform,
 }
@@ -62,6 +70,10 @@ impl std::fmt::Display for SandboxError {
             Self::Win32At(stage, code) => write!(f, "sandbox {stage} win32 error {code}"),
             Self::HResult(code) => write!(f, "sandbox hresult {code}"),
             Self::Protocol(reason) => write!(f, "sandbox protocol failure: {reason}"),
+            Self::ChildChecks(file, process, network) => write!(
+                f,
+                "sandbox check failed (file {file}, process {process}, network {network})"
+            ),
             Self::UnsupportedPlatform => write!(f, "sandbox backend unavailable"),
         }
     }
@@ -95,9 +107,9 @@ pub fn probe_with(executable: &std::path::Path) -> Result<ProbeReport, SandboxEr
     }
 }
 
-/// 为指定可执行文件预配 AppContainer 祖先目录与文件 ACL（需管理员提权）。
+/// 显式为单个探针文件授予专用 SID 读取和执行权限。要求拥有该文件的写 DAC 权限。
 ///
-/// 生产部署在安装阶段调用；沙箱探测本身不修改系统目录 ACL。
+/// 不更改父目录权限。沙箱探测本身不会调用此函数。
 pub fn provision(executable: &std::path::Path) -> Result<(), SandboxError> {
     #[cfg(windows)]
     {
@@ -112,7 +124,7 @@ pub fn provision(executable: &std::path::Path) -> Result<(), SandboxError> {
 
 /// 探针子进程入口：在已施加沙箱的进程内自检，输出单行机器可读结果。
 ///
-/// 返回 `true` 表示三项自检全部通过；调用方应据返回值设置退出码。
+/// 返回 `true` 表示自检全部通过。调用方应据返回值设置退出码。
 pub fn child_self_check() -> bool {
     #[cfg(windows)]
     {
