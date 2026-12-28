@@ -49,8 +49,12 @@ Windows 探针复用锁文件已有的 `windows-sys` 与 `tempfile 3.27.0`。
    核对 AppContainer 标记、实际 SID 和能力数。确认后才恢复主线程。
 4. 父进程先确认自己能打开工作目录中的新建文件、能连上专用 IPv4 回环监听器。
    子进程确认自身令牌，再尝试读同一文件、派生同一探针副本、连接同一端口。
-   文件必须返回访问拒绝，派生必须返回访问拒绝或子进程策略拦截，连接必须返回
-   `WSAEACCES`。连接被拒、超时、文件不存在或普通进程错误均不算通过。
+   文件必须返回访问拒绝，派生必须返回访问拒绝或子进程策略拦截，连接必须被
+   Winsock 明确拒绝，或超时且 Windows 的
+   [NetworkIsolationDiagnoseConnectFailureAndGetInfo](https://learn.microsoft.com/windows/win32/api/netfw/nf-netfw-networkisolationdiagnoseconnectfailureandgetinfo)
+   确认该 IP 地址缺少具体网络能力。单独超时、目标拒绝连接、文件不存在
+   或普通进程错误均不算通过。子进程退出后父进程检查连接队列为空，再次
+   连接同一端口，核对两端地址。
 5. 等待上限 10 秒。父进程只读取有界单行报告，要求结果和退出状态一致。
    失败时只报告阶段和数值错误码，不回显路径、文件内容和环境。
 

@@ -299,7 +299,11 @@ pub fn probe_with(executable: &Path) -> Result<ProbeReport, SandboxError> {
     let mut profile = profile::Profile::open()?;
     let result = run(&profile.sid, &exe_wide, &mut cmdline);
     profile.close()?;
-    result
+    let report = result?;
+    controls
+        .verify()
+        .map_err(|_| SandboxError::Protocol("control_connection"))?;
+    Ok(report)
 }
 
 fn run(sid: &Sid, exe_wide: &[u16], cmdline: &mut [u16]) -> Result<ProbeReport, SandboxError> {
@@ -402,6 +406,7 @@ fn run(sid: &Sid, exe_wide: &[u16], cmdline: &mut [u16]) -> Result<ProbeReport, 
             checks.file,
             checks.process,
             checks.network,
+            checks.isolation,
         ));
     }
     Ok(ProbeReport {

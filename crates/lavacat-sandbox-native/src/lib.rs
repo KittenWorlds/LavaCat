@@ -58,7 +58,7 @@ pub enum SandboxError {
     /// 子进程输出或本地路径不可用，不回显路径。
     Protocol(&'static str),
     /// 探针拒绝项不符合预期，仅报告文件、进程与回环连接的 OS 错误码。
-    ChildChecks(u32, u32, u32),
+    ChildChecks(u32, u32, u32, i32),
     /// 当前平台尚无沙箱后端。
     UnsupportedPlatform,
 }
@@ -70,9 +70,9 @@ impl std::fmt::Display for SandboxError {
             Self::Win32At(stage, code) => write!(f, "sandbox {stage} win32 error {code}"),
             Self::HResult(code) => write!(f, "sandbox hresult {code}"),
             Self::Protocol(reason) => write!(f, "sandbox protocol failure: {reason}"),
-            Self::ChildChecks(file, process, network) => write!(
+            Self::ChildChecks(file, process, network, isolation) => write!(
                 f,
-                "sandbox check failed (file {file}, process {process}, network {network})"
+                "sandbox check failed (file {file}, process {process}, network {network}, isolation {isolation})"
             ),
             Self::UnsupportedPlatform => write!(f, "sandbox backend unavailable"),
         }

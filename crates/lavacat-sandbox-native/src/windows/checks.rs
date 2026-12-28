@@ -13,7 +13,12 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{ERROR_ACCESS_DENIED, ERROR_CHILD_PROCESS_BLOCKED},
-    Networking::WinSock::WSAEACCES,
+    NetworkManagement::WindowsFirewall::{
+        NETISO_ERROR_TYPE_INTERNET_CLIENT, NETISO_ERROR_TYPE_INTERNET_CLIENT_SERVER,
+        NETISO_ERROR_TYPE_NONE, NETISO_ERROR_TYPE_PRIVATE_NETWORK,
+        NetworkIsolationDiagnoseConnectFailureAndGetInfo,
+    },
+    Networking::WinSock::{WSAEACCES, WSAETIMEDOUT},
     System::Threading::{CREATE_NO_WINDOW, GetCurrentProcess},
 };
 
@@ -21,7 +26,7 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) struct Controls {
     pub(super) file: tempfile::NamedTempFile,
-    _listener: TcpListener,
+    listener: TcpListener,
     pub(super) port: u16,
 }
 
@@ -32,14 +37,31 @@ impl Controls {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
-        let connection = TcpStream::connect_timeout(&address, TIMEOUT)?;
-        listener.accept()?;
-        drop(connection);
-        Ok(Self {
+        let controls = Self {
             file,
-            _listener: listener,
+            listener,
             port: address.port(),
-        })
+        };
+        controls.verify()?;
+        Ok(controls)
+    }
+
+    // Reject any queued connection from the child, and prove that the
+    // same local endpoint is still reachable from the parent afterwards.
+    pub(super) fn verify(&self) -> io::Result<()> {
+        if !self
+            .listener
+            .accept()
+            .is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock)
+        {
+            return Err(io::Error::other("unexpected pending connection"));
+        }
+        let client = TcpStream::connect_timeout(&self.listener.local_addr()?, TIMEOUT)?;
+        let (_, peer) = self.listener.accept()?;
+        if peer != client.local_addr()? {
+            return Err(io::Error::other("wrong control peer"));
+        }
+        Ok(())
     }
 }
 
@@ -48,6 +70,7 @@ pub(super) struct Checks {
     pub(super) file: u32,
     pub(super) process: u32,
     pub(super) network: u32,
+    pub(super) isolation: i32,
 }
 
 impl Checks {
@@ -58,7 +81,7 @@ impl Checks {
             .strip_suffix('\n')
             .ok_or(invalid)?;
         let mut parts = line.split(' ');
-        if parts.next() != Some("probe-v2") {
+        if parts.next() != Some("probe-v3") {
             return Err(invalid);
         }
         let mut number = || {
@@ -71,6 +94,7 @@ impl Checks {
             file: number()?,
             process: number()?,
             network: number()?,
+            isolation: i32::try_from(number()?).map_err(|_| invalid)?,
         };
         if parts.next().is_some() {
             return Err(invalid);
@@ -85,16 +109,43 @@ impl Checks {
                 self.process,
                 ERROR_ACCESS_DENIED | ERROR_CHILD_PROCESS_BLOCKED
             ),
-            self.network == WSAEACCES as u32,
+            self.network == WSAEACCES as u32
+                || (self.network == WSAETIMEDOUT as u32
+                    && matches!(
+                        self.isolation,
+                        NETISO_ERROR_TYPE_PRIVATE_NETWORK
+                            | NETISO_ERROR_TYPE_INTERNET_CLIENT
+                            | NETISO_ERROR_TYPE_INTERNET_CLIENT_SERVER
+                    )),
         )
     }
 }
 
 fn error_code<T>(result: io::Result<T>) -> u32 {
-    result
-        .err()
-        .and_then(|err| err.raw_os_error())
-        .unwrap_or_default() as u32
+    match result {
+        Ok(_) => 0,
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => WSAETIMEDOUT as u32,
+        Err(e) => e.raw_os_error().map_or(u32::MAX, |code| code as u32),
+    }
+}
+
+fn isolation_reason(network: u32) -> i32 {
+    if network != WSAETIMEDOUT as u32 {
+        return NETISO_ERROR_TYPE_NONE;
+    }
+    // Some Windows hosts silently drop the TCP SYN. A timeout on its own
+    // never proves confinement. Ask Windows for a missing capability on
+    // the exact IP literal probed. No enumeration or firewall changes.
+    let mut reason = NETISO_ERROR_TYPE_NONE;
+    let host = super::wide(OsStr::new("127.0.0.1"));
+    // SAFETY: the server name is NUL terminated, reason is a valid output.
+    let status =
+        unsafe { NetworkIsolationDiagnoseConnectFailureAndGetInfo(host.as_ptr(), &mut reason) };
+    if status == 0 {
+        reason
+    } else {
+        NETISO_ERROR_TYPE_NONE
+    }
 }
 
 fn check(file: &OsStr, port: u16) -> Option<Checks> {
@@ -123,6 +174,7 @@ fn check(file: &OsStr, port: u16) -> Option<Checks> {
         file,
         process,
         network,
+        isolation: isolation_reason(network),
     })
 }
 
@@ -144,8 +196,13 @@ pub(crate) fn child_self_check() -> bool {
         file,
         process,
         network,
+        isolation,
     } = result;
-    writeln!(io::stdout().lock(), "probe-v2 {file} {process} {network}").is_ok()
+    writeln!(
+        io::stdout().lock(),
+        "probe-v3 {file} {process} {network} {isolation}"
+    )
+    .is_ok()
         && result.denied() == (true, true, true)
 }
 
@@ -156,19 +213,33 @@ mod tests {
     #[test]
     fn require_exact_denials_and_a_single_well_formed_report() {
         assert_eq!(
-            Checks::parse(b"probe-v2 5 367 10013\n").unwrap().denied(),
+            Checks::parse(b"probe-v3 5 367 10013 0\n").unwrap().denied(),
             (true, true, true)
         );
         assert_eq!(
-            Checks::parse(b"probe-v2 5 5 10013\n").unwrap().denied(),
+            Checks::parse(b"probe-v3 5 5 10060 1\n").unwrap().denied(),
             (true, true, true)
         );
         assert_eq!(
-            Checks::parse(b"probe-v2 2 0 10061\n").unwrap().denied(),
+            Checks::parse(b"probe-v3 2 0 10061 1\n").unwrap().denied(),
             (false, false, false)
         );
+        assert_eq!(error_code(Ok(())), 0);
+        assert_eq!(
+            error_code::<()>(Err(io::ErrorKind::TimedOut.into())),
+            WSAETIMEDOUT as u32
+        );
+        for negative in [
+            "probe-v3 5 367 0 1\n",
+            "probe-v3 5 367 10060 0\n",
+            "probe-v3 5 367 10060 4\n",
+        ] {
+            assert!(!Checks::parse(negative.as_bytes()).unwrap().denied().2);
+        }
         for bad in [
             "",
+            "probe-v3 5 367 10013 0 extra\n",
+            "probe-v3 5 367 10013 0\nprobe-v3 5 367 10013 0\n",
             "probe-v2 5 367",
             "probe-v2 5 5 10013 extra\n",
             "probe-v2 5 5 10013\nprobe-v2 0 0 0\n",

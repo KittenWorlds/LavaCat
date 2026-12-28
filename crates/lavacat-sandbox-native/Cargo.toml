@@ -1,6 +1,6 @@
 [package]
 name = "lavacat-sandbox-native"
-version = "0.1.4"
+version = "0.1.5"
 description = "OS-level sandbox primitives and enforcement probe for page processes"
 edition.workspace = true
 license.workspace = true
@@ -13,6 +13,7 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_Networking_WinSock",
+  "Win32_NetworkManagement_WindowsFirewall",
   "Win32_Security",
   "Win32_Security_Authorization",
   "Win32_Security_Isolation",
