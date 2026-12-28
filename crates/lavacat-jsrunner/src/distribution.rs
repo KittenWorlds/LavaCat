@@ -130,7 +130,7 @@ impl Distribution {
     pub fn start_with_isolation(
         &self,
         timeout: std::time::Duration,
-        isolation: crate::Isolation,
+        isolation: impl Into<crate::LaunchPolicy>,
     ) -> Result<crate::RunnerController, RunnerError> {
         let child =
             crate::RunnerController::spawn_with_isolation(&self.executable, timeout, isolation)?;

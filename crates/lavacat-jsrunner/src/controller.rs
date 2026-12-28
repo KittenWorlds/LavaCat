@@ -6,7 +6,7 @@ use crate::protocol::{Bootstrap, Envelope, Request, Response};
 use crate::{ABI_VERSION, LayoutFrame, RunnerError, error};
 pub use broker::ResourceBroker;
 use ipc_channel::ipc::{self, IpcSender};
-pub use isolation::Isolation;
+pub use isolation::{Isolation, LaunchPolicy, LimitExits};
 pub use pool::BackgroundPool;
 use std::{
     io::{BufRead, BufReader, Read},
@@ -27,7 +27,7 @@ pub struct RunnerController {
     executable: PathBuf,
     timeout: Duration,
     child: Option<Child>,
-    isolation: Isolation,
+    policy: LaunchPolicy,
     page_pid: Option<u32>,
     commands: mpsc::SyncSender<Envelope>,
     release: mpsc::Sender<(u8, u64)>,
@@ -53,8 +53,10 @@ impl RunnerController {
     pub fn spawn_with_isolation(
         executable: impl AsRef<Path>,
         timeout: Duration,
-        isolation: Isolation,
+        policy: impl Into<LaunchPolicy>,
     ) -> Result<Self, RunnerError> {
+        let policy = policy.into();
+        let isolation = policy.isolation;
         if timeout.is_zero() || timeout > Duration::from_secs(60) {
             return Err(error("timeout must be in (0, 60s]"));
         }
@@ -85,7 +87,7 @@ impl RunnerController {
                 name
             }
             _ => {
-                isolation.stop(&mut child);
+                policy.stop(&mut child);
                 // A descendant may retain stdout; do not join an unbounded read.
                 drop(bootstrap_reader);
                 return Err(error(match isolation {
@@ -121,7 +123,7 @@ impl RunnerController {
             executable: executable.as_ref().to_owned(),
             timeout,
             child: Some(child),
-            isolation,
+            policy,
             page_pid: None,
             commands: queue,
             replies,
@@ -197,7 +199,11 @@ impl RunnerController {
     }
     /// Whether this live instance passed OS isolation checks at startup.
     pub fn is_isolated(&self) -> bool {
-        self.page_pid.is_some() && self.isolation == Isolation::Required
+        self.page_pid.is_some() && self.policy.isolation == Isolation::Required
+    }
+    /// Collected limit terminations including any earlier replacements.
+    pub fn limit_exits(&self) -> LimitExits {
+        self.policy.limit_exits()
     }
     /// Terminate and reap an instance. The last committed checkpoint is retained
     /// for explicit recovery; no live DOM is accessed during termination.
@@ -216,7 +222,7 @@ impl RunnerController {
     fn stop(&mut self) {
         self.page_pid = None;
         if let Some(mut child) = self.child.take() {
-            self.isolation.stop(&mut child);
+            self.policy.stop(&mut child);
         }
     }
     fn receive(&mut self, remaining: Duration) -> Result<Response, RunnerError> {
@@ -395,7 +401,7 @@ impl RunnerController {
             .clone()
             .ok_or_else(|| error("no recovery checkpoint"))?;
         let mut replacement =
-            Self::spawn_with_isolation(&self.executable, self.timeout, self.isolation)?;
+            Self::spawn_with_isolation(&self.executable, self.timeout, self.policy.clone())?;
         replacement.ack(Request::Import(snapshot.clone()))?;
         if let Some([width, height]) = self.viewport {
             replacement.layout(width, height)?;
@@ -426,7 +432,7 @@ impl RunnerController {
                 .clone()
                 .ok_or_else(|| error("no handoff snapshot"))?;
             let mut candidate =
-                Self::spawn_with_isolation(executable, self.timeout, self.isolation)?;
+                Self::spawn_with_isolation(executable, self.timeout, self.policy.clone())?;
             candidate.ack(Request::Import(snapshot.clone()))?;
             if let Some([width, height]) = self.viewport {
                 candidate.layout(width, height)?;

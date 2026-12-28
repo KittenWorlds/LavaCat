@@ -32,20 +32,58 @@ fn main() {
         {
             std::process::exit(3);
         }
-        if sandbox::seal().is_err()
-            || std::thread::Builder::new()
-                .stack_size(32 * 1024 * 1024)
-                .spawn(|| {
-                    std::fs::File::open(".")
-                        .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
-                })
-                .ok()
-                .and_then(|worker| worker.join().ok())
-                != Some(true)
+        // The probe alone can request a *lower* budget for a deterministic
+        // kernel test. No service or controller interprets these test flags.
+        use rustix::process::{Resource, Rlimit, setrlimit};
+        let mode = std::env::args().nth(3);
+        if let Some(resource) = match mode.as_deref() {
+            Some("--limit-cpu") => Some(Resource::Cpu),
+            Some("--limit-rss") => Some(Resource::Rss),
+            _ => None,
+        } {
+            setrlimit(
+                resource,
+                Rlimit {
+                    current: Some(1),
+                    maximum: Some(1),
+                },
+            )
+            .expect("lower probe budget");
+        }
+        let Ok(capability) = sandbox::seal() else {
+            std::process::exit(1);
+        };
+        if std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                std::fs::File::open(".")
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+            })
+            .ok()
+            .and_then(|worker| worker.join().ok())
+            != Some(true)
         {
             std::process::exit(1);
         }
+        if mode.as_deref() == Some("--verify-budget") {
+            use std::io::Write;
+            println!("{capability}");
+            std::io::stdout().flush().expect("ready");
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            return;
+        }
         println!("{}", sandbox::ENFORCED);
+        match mode.as_deref() {
+            Some("--limit-rss") => std::thread::sleep(std::time::Duration::from_secs(4)),
+            Some("--limit-cpu") => {
+                let start = std::time::Instant::now();
+                while start.elapsed() < std::time::Duration::from_secs(12) {
+                    std::hint::spin_loop();
+                }
+            }
+            Some("--exit-code") => std::process::exit(sandbox::Limit::Resident as i32),
+            _ => {}
+        }
     } else {
         use rustix::io::{FdFlags, fcntl_dupfd_cloexec, fcntl_setfd};
         use std::os::fd::AsRawFd;

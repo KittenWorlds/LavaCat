@@ -16,11 +16,13 @@ use std::{
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod filter;
+mod monitor;
+pub use monitor::Limit;
 
 /// Request a disposable supervisor. Browser-supplied, never an HTML option.
 pub const SUPERVISE: &str = "--linux-sandbox";
 /// Runtime-only capability. An installed manifest is not proof of enforcement.
-pub const ENFORCED: &str = "linux-isolated-v1";
+pub const ENFORCED: &str = "linux-isolated-v2";
 
 /// Categorical errors only. No host paths, page bytes or environment data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,12 +124,8 @@ pub fn command(path: &std::path::Path) -> Command {
 fn limits() -> Result<(), Error> {
     // Includes read-only mapped fonts, engine arenas, worker stacks and IPC
     // frames. Address space is a hard bound, not a measurement of resident RAM.
-    for (resource, cap) in [
-        (libc::RLIMIT_AS, 2 * 1024 * 1024 * 1024_u64 as libc::rlim_t),
-        (libc::RLIMIT_CPU, 60),
-        (libc::RLIMIT_NOFILE, 256),
-        (libc::RLIMIT_CORE, 0),
-    ] {
+    for (resource, cap) in monitor::BUDGETS {
+        let resource = resource as _;
         let mut actual = libc::rlimit {
             rlim_cur: 0,
             rlim_max: 0,
@@ -183,6 +181,7 @@ fn drop_privileges() -> Result<(), Error> {
 /// Enter only from the dedicated, freshly executed single-threaded supervisor,
 /// before IPC initialization. Linux applies CLONE_NEWPID to the first child.
 /// The controller keeps the stdin pipe open for the service lifetime.
+/// The supervisor exits with a reserved code after a resource termination.
 ///
 /// # Errors
 /// Any failed isolation step, launch failure or unsuccessful exit is fatal.
@@ -222,7 +221,11 @@ pub fn supervise() -> Result<Role, Error> {
     }
     if let Some(child) = Pid::from_raw(pid) {
         drop(null);
-        wait_for_page(child)?;
+        if let Some(limit) = monitor::wait_for_page(child)? {
+            // Only this trusted supervisor can choose the reserved status.
+            // Its child has already been reaped. No page exit value is forwarded.
+            std::process::exit(limit as i32);
+        }
         return Ok(Role::Finished);
     }
     process::set_parent_process_death_signal(Some(Signal::KILL)).map_err(|_| Error::Launch)?;
@@ -237,56 +240,21 @@ pub fn supervise() -> Result<Role, Error> {
     Ok(Role::Page)
 }
 
-fn wait_for_page(child: Pid) -> Result<(), Error> {
-    use rustix::event::{PollFd, PollFlags, poll};
-    use rustix::process::{PidfdFlags, WaitOptions, pidfd_open, pidfd_send_signal, waitpid};
-    let Ok(page) = pidfd_open(child, PidfdFlags::empty()) else {
-        // Only this thread can reap the child, and SIGCHLD was reset above.
-        // This cleanup cannot signal a recycled PID. Never continue without a pidfd.
-        let _ = process::kill_process(child, Signal::KILL);
-        let _ = rustix::io::retry_on_intr(|| waitpid(Some(child), WaitOptions::empty()));
-        return Err(Error::Launch);
-    };
-    let lease = io::stdin();
-    let mut fds = [
-        PollFd::new(&page, PollFlags::IN),
-        PollFd::new(&lease, PollFlags::IN),
-    ];
-    let event = rustix::io::retry_on_intr(|| poll(&mut fds, None));
-    // Any input, EOF, hangup or poll failure ends the controller's lease.
-    // A simultaneous early exit must still be reported to the caller.
-    let stopped = fds[0].revents().is_empty();
-    if stopped {
-        match pidfd_send_signal(&page, Signal::KILL) {
-            Ok(()) | Err(rustix::io::Errno::SRCH) => {}
-            Err(_) => return Err(Error::Launch),
-        }
-    }
-    let (_, status) = rustix::io::retry_on_intr(|| waitpid(Some(child), WaitOptions::empty()))
-        .map_err(|_| Error::Launch)?
-        .ok_or(Error::Launch)?;
-    event.map_err(|_| Error::Launch)?;
-    if stopped || status.exit_status() == Some(0) {
-        Ok(())
-    } else {
-        Err(Error::ChildExit(status.exit_status()))
-    }
-}
-
 /// Close the page lease. Give the supervisor a bounded opportunity to reap
 /// the page before falling back to killing the supervisor (PR_SET_PDEATHSIG).
-pub fn stop(supervisor: &mut Child) {
+/// Return only the category of a confirmed limit event.
+pub fn stop(supervisor: &mut Child) -> Option<Limit> {
     supervisor.stdin.take();
     let end = std::time::Instant::now() + std::time::Duration::from_millis(500);
     while std::time::Instant::now() < end {
         match supervisor.try_wait() {
-            Ok(Some(_)) => return,
+            Ok(Some(status)) => return Limit::from_supervisor(status),
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(2)),
             Err(_) => break,
         }
     }
     let _ = supervisor.kill();
-    let _ = supervisor.wait();
+    supervisor.wait().ok().and_then(Limit::from_supervisor)
 }
 
 /// Irreversibly seal the **page process** before its first service thread.
@@ -339,7 +307,7 @@ pub fn verified_pid(supervisor: u32, capabilities: &[String]) -> Result<u32, Err
     let parent = fs::read_to_string(format!("/proc/{supervisor}/status"))
         .map_err(|_| Error::Verification)?;
     let inherited = filters(&parent).ok_or(Error::Verification)?;
-    if !confined(&status, pid, supervisor, inherited) {
+    if !confined(&status, pid, supervisor, inherited) || !monitor::bounded(pid, &status) {
         return Err(Error::Verification);
     }
     Ok(pid)
@@ -419,12 +387,13 @@ mod tests {
     fn refuses_empty_ambiguous_and_stale_pid_claims() {
         for claims in [
             vec![],
-            vec!["linux-isolated-v1"],
-            vec!["linux-isolated-v1:0"],
-            vec!["linux-isolated-v1:10"],
-            vec!["linux-isolated-v1:../../self"],
-            vec!["linux-isolated-v1:20", "linux-isolated-v1:21"],
-            vec!["linux-isolated-v1:4294967295"],
+            vec!["linux-isolated-v1:20"],
+            vec!["linux-isolated-v2"],
+            vec!["linux-isolated-v2:0"],
+            vec!["linux-isolated-v2:10"],
+            vec!["linux-isolated-v2:../../self"],
+            vec!["linux-isolated-v2:20", "linux-isolated-v2:21"],
+            vec!["linux-isolated-v2:4294967295"],
         ] {
             let claims: Vec<_> = claims.iter().map(|s| s.to_string()).collect();
             assert_eq!(verified_pid(10, &claims), Err(Error::Verification));

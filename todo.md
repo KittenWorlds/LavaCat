@@ -25,7 +25,7 @@
 - [ ] 沙箱不可用时拒绝加载不可信内容，不静默降级
 
 ### 资源与策略
-- [ ] RSS / CPU / FD / 子进程数上限；超限终止 + checkpoint 恢复
+- [ ] RSS / CPU / FD / 子进程数上限；超限终止 + checkpoint 恢复（[Linux 验收与采样限制](docs/decisions/2026-12-28-linux-page-isolation.md)，Windows 待验证）
 - [ ] 沙箱未启用时公网内容默认不执行脚本，UI 明确提示
 - [ ] 站点白名单仅用于验收与调试，发布构建不可静默开启
 

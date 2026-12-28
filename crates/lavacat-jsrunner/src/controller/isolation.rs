@@ -3,6 +3,7 @@ use crate::{RunnerError, error};
 use std::{
     path::Path,
     process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
 };
 
 /// A browser policy, never inferred from a page URL or installed manifest.
@@ -49,11 +50,64 @@ impl Isolation {
             Err(error("required page sandbox unavailable"))
         }
     }
+}
 
-    pub(super) fn stop(self, child: &mut Child) {
+/// Supervisors report a fixed set of kernel-controlled exit categories.
+/// No document, origin, credentials, input data or page error messages.
+#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
+pub struct LimitExits {
+    /// Resident memory budget exceeded.
+    pub resident: u64,
+    /// Kernel CPU time limit reached.
+    pub cpu: u64,
+    /// Monitoring disappeared while a page was still live.
+    pub unavailable: u64,
+}
+
+/// Browser-owned launch settings and counters for one window. Clone to
+/// share accounting across replacements, inactive pages and failed opens.
+/// Passing just an Isolation to a launch API creates a private policy.
+#[derive(Debug, Clone)]
+pub struct LaunchPolicy {
+    pub(super) isolation: Isolation,
+    exits: Arc<Mutex<LimitExits>>,
+}
+
+impl From<Isolation> for LaunchPolicy {
+    fn from(isolation: Isolation) -> Self {
+        Self {
+            isolation,
+            exits: Default::default(),
+        }
+    }
+}
+
+impl LaunchPolicy {
+    /// Snapshot of collected supervisor exits. No IPC or process queries.
+    pub fn limit_exits(&self) -> LimitExits {
+        *self
+            .exits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn stop(&self, child: &mut Child) {
         #[cfg(target_os = "linux")]
-        if self == Self::Required {
-            return lavacat_sandbox_linux::stop(child);
+        if self.isolation == Isolation::Required {
+            use lavacat_sandbox_linux::Limit;
+            if let Some(reason) = lavacat_sandbox_linux::stop(child) {
+                let mut exits = self
+                    .exits
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let counter = match reason {
+                    Limit::Resident => &mut exits.resident,
+                    Limit::Cpu => &mut exits.cpu,
+                    Limit::Unavailable => &mut exits.unavailable,
+                };
+                *counter = counter.saturating_add(1);
+            }
+            return;
         }
         let _ = child.kill();
         let _ = child.wait();

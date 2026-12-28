@@ -85,6 +85,7 @@ tools/acceptance/
 | K3-3 | `/redir` → 点相对链接 | 应到 `/landing/dir/sub.html` | `/stats` 记录该路径 |
 | K3-4 | `/cached` 导航两次 | 第二次不回服务器 | `/stats` 的 `/cached` 仍为 1 |
 | #26 | `/jsrunner.html` → F12 → F6 → Ctrl+T → Ctrl+W | Linux 每次显示 OS sandbox verified，PID 随切换更新，计数保持 | 用 `/proc/PID/status` 核对 NSpid 末项 1、NoNewPrivs 1、Seccomp 2、相对父进程新增过滤器、CapEff 0。其他平台只记录 unverified |
+| #26 T5 | `/jsrunner.html` → 计数加一 → 自动降低测试页 RSS 限额 | 受限页退出，进程号改变，点击后计数为 2 | `/stats` 文档请求次数不变，F12 的 RSS 与恢复计数各加一 |
 | #26 | `/broker.html` → F6 切换引擎 | 保留绿色的“外部脚本已执行”、等宽文字和色块 | `/stats` 中 `/broker.css`、`/broker.js`、`/core/dot.png`、`/font/space-mono.ttf` 各增加一次，切换时不再请求 |
 | #26 | `/budget.html` → 超限文档 | 子资源失败仅跳过该项，页面内脚本仍可用。超限文档显示“响应体超出预算” | `/stats` 中 `/budget/large.css`、`/budget/large.js`、`/budget/large.html` 各一次 |
 | K4-1 | `/font` | 两行字形明显不同 | 截图目测 |
@@ -145,6 +146,9 @@ strace，脚本只输出空白探针的系统调用名与结果，保留原失�
 脚本自行启动仅监听回环地址的验收站（默认端口 18473，可用 PORT 覆盖），
 通过窗口地址栏导航，核对未授权和跨源跳转的请求次数。脚本检查实际页面的
 进程状态、两次 F6 切换、后台合并及提升，再用 F5 验证字体复用与重试。
+T5 步骤通过 Python 的 `resource.prlimit` 核对五项内核限额，仅将本次
+窗口的已验证测试页面 RSS 上限降至 1 MiB。监督进程应回收该页面，浏览器
+应从检查点恢复，页面计数从 1 继续到 2，验收服务器不再收到该页面请求。
 发布包可追加 `--release`，只测明确指定回环源后仍然零请求和内部页隔离。
 
 ```bash

@@ -27,7 +27,10 @@ pub use runtime::{RealmFactory, serve};
 mod snapshot;
 
 #[cfg(feature = "controller")]
-pub use controller::{BackgroundPool, Isolation, PageUpdate, ResourceBroker, RunnerController};
+pub use controller::{
+    BackgroundPool, Isolation, LaunchPolicy, LimitExits, PageUpdate, ResourceBroker,
+    RunnerController,
+};
 pub use snapshot::{LayoutFrame, LayoutNodeView};
 
 #[cfg(any(feature = "controller", feature = "service"))]

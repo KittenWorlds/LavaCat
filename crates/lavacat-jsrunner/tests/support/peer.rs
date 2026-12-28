@@ -19,7 +19,7 @@ pub fn serve(abi: u32) {
                 .copied()
                 .map(String::from)
                 .chain(std::iter::once(format!(
-                    "linux-isolated-v1:{}",
+                    "linux-isolated-v2:{}",
                     std::process::id()
                 )))
                 .collect(),

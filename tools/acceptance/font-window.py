@@ -89,7 +89,8 @@ def pages(browser):
                     and names[0] == pid and names[-1] == "1"
                     and int(page["NoNewPrivs"]) == 1 and int(page["Seccomp"]) == 2
                     and int(page["Seccomp_filters"]) > int(parent["Seccomp_filters"])
-                    and int(page["CapEff"], 16) == 0):
+                    and all(int(page[name], 16) == 0
+                            for name in ("CapEff", "CapPrm", "CapInh", "CapAmb"))):
                 result.add(pid)
     return result
 
@@ -119,6 +120,46 @@ def check_isolation(browser):
     xdo("key", "--clearmodifiers", "ctrl+w")
     ready(lambda: len(pages(browser)) == 1, browser, "verified promoted page")
     print("T2: verified Linux page, both engine switches, background and promotion", flush=True)
+
+
+def check_recovery(browser, window):
+    import resource
+
+    def count(value):
+        ready(lambda: f"JsRunner {value} -" in xdo("getwindowname", window),
+              browser, f"committed count {value}")
+
+    def click():
+        xdo("mousemove", "--window", window, "145", "165", "click", "1")
+
+    address(SITE + "/jsrunner.html")
+    count(0)
+    click()
+    count(1)
+    before = stats().get("/jsrunner.html", 0)
+    first = ready(lambda: pages(browser), browser, "verified page before RSS limit")
+    assert len(first) == 1
+    pid = int(next(iter(first)))
+    # Only the verified descendant of this test window. Lower its existing
+    # budget, leave the browser, the supervisor and the host untouched.
+    for kind, maximum in ((resource.RLIMIT_AS, 2 << 30), (resource.RLIMIT_RSS, 1 << 30),
+                          (resource.RLIMIT_CPU, 60), (resource.RLIMIT_NOFILE, 256),
+                          (resource.RLIMIT_CORE, 0)):
+        soft, hard = resource.prlimit(pid, kind)
+        assert 0 <= soft == hard <= maximum
+    assert pages(browser) == first
+    resource.prlimit(pid, resource.RLIMIT_RSS, (1 << 20, 1 << 20))
+
+    def restored():
+        active = pages(browser)
+        return len(active) == 1 and active.isdisjoint(first)
+
+    ready(restored, browser, "isolated checkpoint replacement")
+    count(1)
+    click()
+    count(2)
+    assert before > 0 and stats().get("/jsrunner.html", 0) == before
+    print("T5: RSS termination, verified replacement, count 1 -> 2 without refetch", flush=True)
 
 
 def address(url):
@@ -229,6 +270,7 @@ def main():
         browser, window = start(stack, executable, SITE)
         check_local(browser, window)
         check_isolation(browser)
+        check_recovery(browser, window)
         check(browser, window)
 
 

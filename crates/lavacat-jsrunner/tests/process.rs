@@ -93,6 +93,145 @@ fn linux_requires_a_live_confined_page_before_open() {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn tighten_limit(pid: u32, resource: rustix::process::Resource, value: u64) {
+    use rustix::process::{Pid, Rlimit, prlimit};
+    let pid = Pid::from_raw(pid.try_into().unwrap()).unwrap();
+    let limit = Rlimit {
+        current: Some(value),
+        maximum: Some(value),
+    };
+    let previous = prlimit(Some(pid), resource, limit).expect("lower our own page limit");
+    assert!(previous.maximum.is_none_or(|hard| hard >= value));
+}
+
+#[cfg(target_os = "linux")]
+fn expire_rss(pid: u32) {
+    use rustix::{
+        event::{PollFd, PollFlags, Timespec, poll},
+        process::{Pid, PidfdFlags, Resource, pidfd_open},
+    };
+    let watch = pidfd_open(
+        Pid::from_raw(pid.try_into().unwrap()).unwrap(),
+        PidfdFlags::empty(),
+    )
+    .unwrap();
+    // Linux records but does not enforce this limit. Leave the page idle.
+    // Only its trusted supervisor can observe and stop it here.
+    tighten_limit(pid, Resource::Rss, 1024 * 1024);
+    let mut events = [PollFd::new(&watch, PollFlags::IN)];
+    let wait = Timespec {
+        tv_sec: 4,
+        tv_nsec: 0,
+    };
+    assert_eq!(
+        poll(&mut events, Some(&wait)).unwrap(),
+        1,
+        "idle page remained above the RSS limit"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires native Linux sandbox and per-child resource controls"]
+fn linux_rss_ends_an_idle_page_and_restores_its_committed_checkpoint() {
+    let mut runner = RunnerController::spawn_with_isolation(
+        executable(),
+        Duration::from_secs(10),
+        Isolation::Required,
+    )
+    .unwrap();
+    runner.open_page(nav("<p id=m>before</p><script>document.addEventListener('keydown',e=>document.getElementById('m').textContent=e.key)</script>")).unwrap();
+    runner
+        .turn(vec![key(1, "committed", KeyAction::None)])
+        .unwrap();
+    let old = runner.process_id().unwrap();
+    expire_rss(old);
+    assert!(runner.heartbeat().is_err());
+    assert_eq!(runner.limit_exits().resident, 1);
+    assert_eq!(runner.process_id(), None);
+    let update = runner.recover_page().unwrap();
+    assert!(text(&update.frame.unwrap()).contains("committed"));
+    assert_ne!(runner.process_id(), Some(old));
+    assert!(runner.is_isolated());
+    runner.heartbeat().unwrap();
+    assert_eq!(runner.limit_exits().resident, 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires native Linux sandbox and a host-enforced CPU limit"]
+fn linux_cpu_stops_a_busy_page_without_replaying_the_uncommitted_turn() {
+    use lavacat_jsrunner::LimitExits;
+    let mut runner = RunnerController::spawn_with_isolation(
+        executable(),
+        Duration::from_secs(12),
+        Isolation::Required,
+    )
+    .unwrap();
+    runner
+        .open_page(nav(r#"<p id=m>before</p><script>
+        document.addEventListener('keydown',e=>{
+            document.getElementById('m').textContent=e.key;
+            if (e.key === 'busy') { for (;;) {} }
+        });
+    </script>"#))
+        .unwrap();
+    runner.turn(vec![key(1, "saved", KeyAction::None)]).unwrap();
+    let pid = runner.process_id().unwrap();
+    tighten_limit(pid, rustix::process::Resource::Cpu, 1);
+    assert!(runner.turn(vec![key(2, "busy", KeyAction::None)]).is_err());
+    assert_eq!(runner.process_id(), None);
+    assert_eq!(
+        runner.limit_exits(),
+        LimitExits {
+            cpu: 1,
+            ..Default::default()
+        }
+    );
+    let update = runner.recover_page().unwrap();
+    let restored = text(&update.frame.unwrap());
+    assert!(restored.contains("saved") && !restored.contains("busy"));
+    assert_ne!(runner.process_id(), Some(pid));
+    assert!(runner.is_isolated());
+    runner.terminate();
+    assert_eq!(runner.limit_exits().cpu, 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires native Linux sandbox and per-child resource controls"]
+fn linux_resident_limit_rebuilds_a_background_pool_and_counts_once_per_window() {
+    use lavacat_jsrunner::{BackgroundPool, LaunchPolicy, LimitExits};
+    let window = LaunchPolicy::from(Isolation::Required);
+    let other = LaunchPolicy::from(Isolation::Required);
+    let timeout = Duration::from_secs(10);
+    let engine = env!("CARGO_BIN_EXE_lavacat-jsrunner-boa");
+    let mut pool = BackgroundPool::with_isolation(engine, timeout, window.clone());
+    let mut runner =
+        RunnerController::spawn_with_isolation(engine, timeout, window.clone()).unwrap();
+    runner.open_page(nav("<p>parked</p>")).unwrap();
+    pool.park(1, &mut runner).unwrap();
+    assert_eq!(window.limit_exits(), LimitExits::default());
+    let pid = pool.process_id().unwrap();
+    expire_rss(pid);
+    assert_eq!(pool.usage().unwrap().documents, 1);
+    assert_ne!(pool.process_id(), Some(pid));
+    let (mut active, update) = pool.promote(1).unwrap();
+    assert!(text(&update.frame.unwrap()).contains("parked"));
+    assert!(active.is_isolated());
+    active.heartbeat().unwrap();
+    assert_eq!(
+        window.limit_exits(),
+        LimitExits {
+            resident: 1,
+            ..Default::default()
+        }
+    );
+    assert_eq!(active.limit_exits(), window.limit_exits());
+    assert_eq!(other.limit_exits(), LimitExits::default());
+}
+
 fn text(frame: &lavacat_jsrunner::LayoutFrame) -> String {
     frame
         .nodes()
@@ -634,6 +773,7 @@ fn browser_hang_recovers_from_the_previous_task_boundary() {
     let frame = runner.recover_page().unwrap().frame.unwrap();
     assert!(text(&frame).contains("good"));
     assert!(!text(&frame).contains("bad"));
+    assert_eq!(runner.limit_exits(), Default::default());
 }
 
 #[test]

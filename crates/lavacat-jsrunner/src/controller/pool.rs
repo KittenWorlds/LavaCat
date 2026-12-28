@@ -1,6 +1,6 @@
 //! Consolidation policy for inactive pages. Keep one independent recovery
 //! mapping per tab so a single failed pool cannot invalidate other tabs.
-use super::{Isolation, PageUpdate, RunnerController};
+use super::{Isolation, LaunchPolicy, PageUpdate, RunnerController};
 use crate::{
     MAX_BACKGROUND_PAGES, RunnerError, Usage, error,
     protocol::{PageBackup, Request},
@@ -23,7 +23,7 @@ struct Parked {
 pub struct BackgroundPool {
     executable: PathBuf,
     timeout: Duration,
-    isolation: Isolation,
+    policy: LaunchPolicy,
     runner: Option<RunnerController>,
     tabs: BTreeMap<u64, Parked>,
 }
@@ -37,10 +37,10 @@ impl BackgroundPool {
     pub fn with_isolation(
         executable: impl AsRef<Path>,
         timeout: Duration,
-        isolation: Isolation,
+        policy: impl Into<LaunchPolicy>,
     ) -> Self {
         Self {
-            isolation,
+            policy: policy.into(),
             executable: executable.as_ref().to_owned(),
             timeout,
             runner: None,
@@ -77,7 +77,7 @@ impl BackgroundPool {
             let mut child = RunnerController::spawn_with_isolation(
                 &self.executable,
                 self.timeout,
-                self.isolation,
+                self.policy.clone(),
             )?;
             for (&id, slot) in &self.tabs {
                 Self::store(&mut child, id, slot)?;
@@ -92,7 +92,7 @@ impl BackgroundPool {
     /// Migrate a foreground tab. Only retire its process after the target
     /// has accepted the checkpoint. Errors preserve the source.
     pub fn park(&mut self, id: u64, source: &mut RunnerController) -> Result<(), RunnerError> {
-        if source.isolation != self.isolation {
+        if source.policy.isolation != self.policy.isolation {
             return Err(error("background isolation mismatch"));
         }
         if self.tabs.contains_key(&id) || self.tabs.len() >= MAX_BACKGROUND_PAGES {
@@ -145,8 +145,11 @@ impl BackgroundPool {
             self.tabs.remove(&id);
             return Ok((runner, update));
         }
-        let mut runner =
-            RunnerController::spawn_with_isolation(&slot.executable, self.timeout, self.isolation)?;
+        let mut runner = RunnerController::spawn_with_isolation(
+            &slot.executable,
+            self.timeout,
+            self.policy.clone(),
+        )?;
         if runner.engine() != slot.engine {
             return Err(error("foreground distribution changed"));
         }

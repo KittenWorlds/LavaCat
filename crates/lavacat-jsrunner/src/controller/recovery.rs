@@ -74,7 +74,7 @@ impl RunnerController {
             .as_ref()
             .and_then(|r| r.backup.as_ref())
             .ok_or_else(|| error("no page checkpoint, reload required"))?;
-        let mut next = Self::spawn_with_isolation(path, self.timeout, self.isolation)?;
+        let mut next = Self::spawn_with_isolation(path, self.timeout, self.policy.clone())?;
         if same_engine && next.engine() != self.engine() {
             return Err(error("recovery engine mismatch"));
         }

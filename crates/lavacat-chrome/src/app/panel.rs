@@ -38,6 +38,10 @@ impl BrowserApp {
                     "OS sandbox    unverified".into()
                 },
                 format!(
+                    "Limit exits    RSS {}    CPU {}    Monitor {}",
+                    m.resident_exits, m.cpu_exits, m.monitor_exits
+                ),
+                format!(
                     "{} nodes    {} KiB assets    {} KiB backup",
                     m.usage.dom_nodes,
                     m.usage.asset_bytes / 1024,

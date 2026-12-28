@@ -4,8 +4,8 @@
 //! return to the event loop.
 use crate::render::RenderThread;
 use lavacat_jsrunner::{
-    BackgroundPool, Distribution, Input, Isolation, Mode, Navigation, PageUpdate, ResourceBroker,
-    RunnerController, RunnerError, Usage, discover,
+    BackgroundPool, Distribution, Input, Isolation, LaunchPolicy, Mode, Navigation, PageUpdate,
+    ResourceBroker, RunnerController, RunnerError, Usage, discover,
 };
 use lavacat_paint::Size;
 use std::{
@@ -88,6 +88,12 @@ pub struct Metrics {
     pub rollbacks: u64,
     /// Successful crash recoveries.
     pub recoveries: u64,
+    /// Window-wide resident-memory terminations, including inactive pages.
+    pub resident_exits: u64,
+    /// Window-wide CPU-time terminations.
+    pub cpu_exits: u64,
+    /// Window-wide terminations on lost resource monitoring.
+    pub monitor_exits: u64,
     /// Elapsed time for the most recent page transaction.
     pub elapsed: Duration,
 }
@@ -222,7 +228,7 @@ impl Drop for Worker {
 struct Session {
     root: PathBuf,
     resources: ResourceBroker,
-    isolation: Isolation,
+    policy: LaunchPolicy,
     active: Option<RunnerController>,
     pool: Option<BackgroundPool>,
     packages: Vec<Distribution>,
@@ -272,7 +278,7 @@ impl Session {
         Self {
             root,
             resources,
-            isolation,
+            policy: isolation.into(),
             active: None,
             pool: None,
             packages: vec![],
@@ -297,7 +303,7 @@ impl Session {
             .iter()
             .find(|entry| Some(entry.engine()) == self.chosen.as_deref())
             .unwrap_or(&self.packages[0]);
-        let mut runner = package.start_with_isolation(LOAD_DEADLINE, self.isolation)?;
+        let mut runner = package.start_with_isolation(LOAD_DEADLINE, self.policy.clone())?;
         let output = runner.open_page_with_broker(nav, &self.resources)?;
         runner.set_timeout(DEADLINE)?;
         Ok((runner, output))
@@ -365,6 +371,10 @@ impl Session {
         }
         m.background_pid = self.pool.as_ref().and_then(BackgroundPool::process_id);
         m.background_tabs = self.pool.as_ref().map_or(0, BackgroundPool::len);
+        let exits = self.policy.limit_exits();
+        m.resident_exits = exits.resident;
+        m.cpu_exits = exits.cpu;
+        m.monitor_exits = exits.unavailable;
         m.elapsed = start.elapsed();
         Notice {
             generation,
@@ -507,7 +517,7 @@ impl Session {
                 BackgroundPool::with_isolation(
                     self.packages[0].executable(),
                     DEADLINE,
-                    self.isolation,
+                    self.policy.clone(),
                 )
             });
             if let Err(err) = pool.park(from, source) {
