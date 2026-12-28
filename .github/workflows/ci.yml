@@ -58,12 +58,10 @@ jobs:
     name: Linux page isolation (arm64)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
-    env:
-      LAVACAT_REQUIRE_LINUX_SANDBOX: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --locked --release -p lavacat-sandbox-linux -- --nocapture
+      - run: bash tools/acceptance/linux-probe.sh
 
   # ---------- 测试（三平台，每次必跑）----------
   test:
@@ -86,9 +84,12 @@ jobs:
             libxrandr-dev libdbus-1-dev libdrm-dev libgbm-dev \
             libegl1-mesa-dev libgles2-mesa-dev libfontconfig1-dev \
             vulkan-tools libvulkan-dev \
-            fonts-noto-cjk xvfb xauth xdotool mesa-vulkan-drivers libxkbcommon-x11-0
+            fonts-noto-cjk xvfb xauth xdotool strace mesa-vulkan-drivers libxkbcommon-x11-0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Verify Linux namespace and syscall enforcement before the workspace build
+        if: runner.os == 'Linux'
+        run: bash tools/acceptance/linux-probe.sh
       - run: cargo test --workspace
       - name: Media clocks and bounded sources
         run: cargo test --locked -p lavacat-media --all-features
@@ -112,9 +113,7 @@ jobs:
         timeout-minutes: 10
         env:
           LAVACAT_REQUIRE_LINUX_SANDBOX: "1"
-        run: |
-          cargo test --locked --release -p lavacat-sandbox-linux -- --nocapture
-          cargo test --locked -p lavacat-jsrunner --features process-tests --test process -- --include-ignored --test-threads=2
+        run: cargo test --locked -p lavacat-jsrunner --features process-tests --test process -- --include-ignored --test-threads=2
       - name: Check shared frame pixels in the window renderer
         shell: bash
         run: |

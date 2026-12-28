@@ -137,6 +137,9 @@ URL + 会话缓存查询，未命中起后台抓取线程，就绪后经 `Favico
 
 ## Linux 窗口隔离与字体回归（#26、K4-3 至 K4-5）
 
+先运行 `bash tools/acceptance/linux-probe.sh` 验证原生启动链。失败时若有
+strace，脚本只输出空白探针的系统调用名与结果，保留原失败状态。
+
 安装 Xvfb、xauth、xdotool、procps、Mesa Vulkan 软件驱动和中文字体，
 按上面的命令分别构建两套 JsRunner，然后在仓库根目录运行以下命令。
 脚本自行启动仅监听回环地址的验收站（默认端口 18473，可用 PORT 覆盖），
