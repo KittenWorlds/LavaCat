@@ -96,21 +96,24 @@ fn resident_bytes(status: &str) -> Option<libc::rlim_t> {
     Some(bytes("VmRSS:")?.max(bytes("VmHWM:")?))
 }
 
-// The dedicated launcher has exactly one waited child, with no descendants.
-// Confirm CPU consumption after waitpid. SIGKILL alone can also be an
-// external termination, a controller timeout or the system OOM killer.
-fn cpu_exhausted(limit: libc::rlim_t) -> bool {
-    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
-    // SAFETY: getrusage initializes the complete pointed-to record on
-    // success. Never inspect the output on error.
-    let usage = unsafe {
-        if libc::getrusage(libc::RUSAGE_CHILDREN, usage.as_mut_ptr()) != 0 {
-            return false;
-        }
-        usage.assume_init()
+// RLIMIT_CPU uses the thread group's CPUCLOCK_PROF (user + system).
+// getrusage reports adjusted scheduler time and may be below the hard
+// limit even after the kernel sent SIGKILL. Take the matching sample
+// before waitpid, while our sole child's PID is still reserved.
+fn cpu_exhausted(child: Pid) -> bool {
+    let Some(limit) = read_limit(child, Resource::Cpu) else {
+        return false;
     };
-    let micros = |tv: libc::timeval| i128::from(tv.tv_sec) * 1_000_000 + i128::from(tv.tv_usec);
-    micros(usage.ru_utime) + micros(usage.ru_stime) >= i128::from(limit) * 1_000_000
+    // Linux make_process_cpuclock(pid, CPUCLOCK_PROF) has three zero
+    // selector bits. clock_getcpuclockid would select CPUCLOCK_SCHED.
+    let clock: libc::clockid_t = (!child.as_raw_nonzero().get()) << 3;
+    let mut usage = std::mem::MaybeUninit::<libc::timespec>::uninit();
+    // SAFETY: clock_gettime initializes the pointed-to timespec on
+    // success. This read-only call cannot affect the clock or child.
+    unsafe {
+        libc::clock_gettime(clock, usage.as_mut_ptr()) == 0
+            && i128::from(usage.assume_init().tv_sec) >= i128::from(limit.rlim_max)
+    }
 }
 
 #[derive(PartialEq, Eq, Debug)]
@@ -165,7 +168,7 @@ pub(super) fn wait_for_page(child: Pid) -> Result<Option<Limit>, Error> {
         return Err(Error::Launch);
     };
     let event = observe(child, &page);
-    let cpu = read_limit(child, Resource::Cpu).map(|limit| limit.rlim_cur);
+    let exhausted = cpu_exhausted(child);
     if event != Ok(Event::Exited) {
         match pidfd_send_signal(&page, Signal::KILL) {
             Ok(()) | Err(Errno::SRCH) => {}
@@ -180,7 +183,7 @@ pub(super) fn wait_for_page(child: Pid) -> Result<Option<Limit>, Error> {
         return Ok(Some(limit));
     }
     let signal = status.terminating_signal();
-    if matches!(signal, Some(libc::SIGXCPU | libc::SIGKILL)) && cpu.is_some_and(cpu_exhausted) {
+    if matches!(signal, Some(libc::SIGXCPU | libc::SIGKILL)) && exhausted {
         return Ok(Some(Limit::Cpu));
     }
     if event == Event::Closed || status.exit_status() == Some(0) {

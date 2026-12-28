@@ -123,9 +123,14 @@ MSRV 1.65）。使用 event、process、stdio、thread 特性，未新增传递�
 正常退出重合时会再次检查 pidfd。前台、后台、卡住的页面和恢复进程沿用
 同一策略。
 
-监督进程只有一个子进程。它在 waitpid 后结合终止信号与
-[getrusage(2)](https://man7.org/linux/man-pages/man2/getrusage.2.html)
-的 RUSAGE_CHILDREN 确认 CPU 超限。只将监督进程自身的固定退出类别计入
+监督进程只有一个子进程。它在 waitpid 回收前读取实际硬上限，通过
+[进程时钟编码](https://github.com/torvalds/linux/blob/v6.18/include/linux/posix-timers.h)
+读取内核执行 [RLIMIT_CPU](https://github.com/torvalds/linux/blob/v6.18/kernel/time/posix-cpu-timers.c)
+使用的线程组 CPUCLOCK_PROF。getrusage 的调度时间经过校正，在内核已
+终止进程时仍可能略低于上限。rustix 未提供这一动态时钟，平台层用已有的
+libc 调用 clock_gettime。只在时钟达到硬上限且终止信号匹配时计数，
+无法读取、提前收到 SIGKILL 或页面自行退出均不算超限。
+只将监督进程自身的固定退出类别计入
 窗口统计，页面自选的退出码、IPC 错误字符串和普通关闭不充当资源报告。
 F12 的 Limit exits 一行分别记录本窗口的 RSS、CPU 与监测不可用次数。
 只在本地累加，不记录 URL、页面文本、输入和凭据。

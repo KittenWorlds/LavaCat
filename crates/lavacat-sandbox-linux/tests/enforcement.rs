@@ -70,8 +70,7 @@ fn distinguishes_real_limit_exits_from_a_pages_own_exit_code() {
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("ChildExit(Some(121))"));
 }
 
-#[test]
-fn verifies_a_live_budget_and_rejects_the_previous_runtime_contract() {
+fn ready_page() -> Option<(std::process::Child, String)> {
     use std::io::{BufRead, BufReader};
     let mut child = sandbox::command(std::path::Path::new(PROBE))
         .arg("--verify-budget")
@@ -85,14 +84,42 @@ fn verifies_a_live_budget_and_rejects_the_previous_runtime_contract() {
     if ready.is_empty() {
         let output = child.wait_with_output().unwrap();
         if refused_on_optional_host(&output) {
-            return;
+            return None;
         }
         panic!(
             "probe not ready {:?}",
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    let capability = ready.trim().to_owned();
+    Some((child, ready.trim().to_owned()))
+}
+
+#[test]
+fn an_early_external_kill_is_not_cpu_exhaustion() {
+    use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
+
+    let Some((mut supervisor, capability)) = ready_page() else {
+        return;
+    };
+    let pid = sandbox::verified_pid(supervisor.id(), std::slice::from_ref(&capability)).unwrap();
+    let page = pidfd_open(Pid::from_raw(pid as i32).unwrap(), PidfdFlags::empty()).unwrap();
+    assert_eq!(
+        sandbox::verified_pid(supervisor.id(), &[capability]),
+        Ok(pid)
+    );
+    // Keep the control lease open so EOF cannot race the exit report.
+    let _lease = supervisor.stdin.take();
+    pidfd_send_signal(&page, Signal::KILL).unwrap();
+    let output = supervisor.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("ChildExit(None)"));
+}
+
+#[test]
+fn verifies_a_live_budget_and_rejects_the_previous_runtime_contract() {
+    let Some((mut child, capability)) = ready_page() else {
+        return;
+    };
     let old = capability.replace("linux-isolated-v2:", "linux-isolated-v1:");
     let stale = sandbox::verified_pid(child.id(), &[old]);
     let current = sandbox::verified_pid(child.id(), &[capability]);
