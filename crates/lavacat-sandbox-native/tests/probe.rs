@@ -3,6 +3,10 @@
 use lavacat_sandbox_native as sandbox;
 use std::{fs, path::Path, process::Command};
 
+// The CLI and library share a probe identity. Do not remove its temporary
+// profile while the other integration test is still using it.
+static PROFILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 const EXE: &str = env!("CARGO_BIN_EXE_lavacat-sandbox-probe");
 
 #[test]
@@ -22,6 +26,7 @@ fn provisioning_refuses_non_executables_directories_and_aliases() {
 
 #[test]
 fn enforces_app_container_and_job_limits() {
+    let _profile = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::Builder::new()
         .prefix("LavaCat probe ")
         .tempdir()
@@ -48,6 +53,7 @@ fn enforces_app_container_and_job_limits() {
 
 #[test]
 fn cli_checks_the_installed_probe_without_provisioning_its_ancestors() {
+    let _profile = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("probe.exe");
     fs::copy(EXE, &target).unwrap();
@@ -83,6 +89,7 @@ fn cli_checks_the_installed_probe_without_provisioning_its_ancestors() {
 
 #[test]
 fn explicitly_provisioned_deployment_is_read_only() {
+    let _profile = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
     // Optional additional manual check. The two mandatory tests above always run.
     if std::env::var_os("LAVACAT_SANDBOX_PROVISIONED").is_some() {
         let target = std::env::var_os("LAVACAT_SANDBOX_PROBE_EXE").unwrap_or_else(|| EXE.into());

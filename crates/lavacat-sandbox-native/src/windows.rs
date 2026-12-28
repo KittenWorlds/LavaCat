@@ -38,6 +38,7 @@ use windows_sys::Win32::{
 
 mod acl;
 mod checks;
+mod profile;
 mod token;
 pub(super) use acl::provision;
 pub(super) use checks::child_self_check;
@@ -80,7 +81,7 @@ impl Sid {
 
 impl Drop for Sid {
     fn drop(&mut self) {
-        // SAFETY: sid 来自 DeriveAppContainerSidFromAppContainerName，且仅释放一次。
+        // SAFETY: sid 来自派生或创建 AppContainer 配置文件，且仅释放一次。
         unsafe { FreeSid(self.0) };
     }
 }
@@ -295,7 +296,13 @@ pub fn probe_with(executable: &Path) -> Result<ProbeReport, SandboxError> {
     cmdline.extend(controls.file.path().as_os_str().encode_wide());
     cmdline.extend(wide(OsStr::new(&format!("\" {}", controls.port))));
     let exe_wide = wide(executable.as_os_str());
-    let sid = Sid::derive()?;
+    let mut profile = profile::Profile::open()?;
+    let result = run(&profile.sid, &exe_wide, &mut cmdline);
+    profile.close()?;
+    result
+}
+
+fn run(sid: &Sid, exe_wide: &[u16], cmdline: &mut [u16]) -> Result<ProbeReport, SandboxError> {
     let capabilities = SECURITY_CAPABILITIES {
         AppContainerSid: sid.0,
         Capabilities: ptr::null_mut(),
@@ -371,7 +378,7 @@ pub fn probe_with(executable: &Path) -> Result<ProbeReport, SandboxError> {
     drop(input);
     // The private kill-on-close job cleans up even on a failed verification.
     job.verify(process.0)?;
-    token::verify(process.0, &sid)?;
+    token::verify(process.0, sid)?;
     // SAFETY: the only primary thread is suspended from creation.
     if unsafe { ResumeThread(thread.0) } != 1 {
         return Err(last_error("resume"));

@@ -30,7 +30,10 @@ Windows 探针复用锁文件已有的 `windows-sys` 与 `tempfile 3.27.0`。
 探针只验证当前宿主机上运行的专用程序。页面进程接收内容前仍需独立核验。
 启动失败或证据缺失时拒绝加载，不能借用其他进程或历史运行的成功结论。
 
-1. 父进程为专用程序派生 `LavaCatPageProbe` SID。用
+1. 根据[启动 AppContainer](https://learn.microsoft.com/windows/win32/secauthz/implementing-an-appcontainer)
+   先创建 `LavaCatPageProbe` 配置文件，若已存在则派生其 SID。仅在创建
+   返回成功时持有清理权，在子进程退出、Job 和令牌句柄关闭后清理本次
+   新建的配置。遇到现有配置时不调用删除。用
    [启动属性列表](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute)
    同时设置空能力集、禁止创建子进程、专用 Job 和仅含空输入与报告写端的句柄列表。
    传入空的 Unicode 环境块，不继承宿主环境。
