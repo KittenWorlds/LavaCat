@@ -1,6 +1,6 @@
 [package]
 name = "lavacat-sandbox-native"
-version = "0.1.5"
+version = "0.1.6"
 description = "OS-level sandbox primitives and enforcement probe for page processes"
 edition.workspace = true
 license.workspace = true
@@ -20,6 +20,7 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_JobObjects",
+  "Win32_System_Memory",
   "Win32_System_SystemInformation",
   "Win32_System_Pipes",
   "Win32_System_Threading",

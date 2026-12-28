@@ -45,7 +45,8 @@ fn enforces_app_container_and_job_limits() {
     let report = sandbox::probe_with(&target).expect("run the temporary probe");
     assert!(report.enforced(), "{report:?}");
     println!(
-        "AppContainer SID and zero capabilities verified, job limits verified, workspace, child creation and loopback denied"
+        "AppContainer SID, zero capabilities and Job limits verified, workspace and child creation denied, loopback non-exempt and unreachable ({} timeouts out of 2)",
+        report.network_timeouts
     );
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     dir.close().unwrap();
@@ -82,6 +83,7 @@ fn cli_checks_the_installed_probe_without_provisioning_its_ancestors() {
         out.contains("workspace_denied: true")
             && out.contains("child_process_denied: true")
             && out.contains("socket_denied: true")
+            && out.contains("loopback_restricted: true")
     );
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     dir.close().unwrap();

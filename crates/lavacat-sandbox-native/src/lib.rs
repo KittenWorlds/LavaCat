@@ -21,8 +21,12 @@ pub struct ProbeReport {
     pub app_container: bool,
     /// 子进程确实被分配给带上限的 Job object。
     pub job_assigned: bool,
-    /// AppContainer 连接已知可达的本地 TCP 监听器时被拒绝。
+    /// 同一可达回环端点的两次连接均被拒绝或均不可达。
     pub socket_denied: bool,
+    /// 父进程在测试前后都确认该 SID 未获回环豁免，并核对正向连接。
+    pub loopback_restricted: bool,
+    /// 两次尝试中的超时次数。与 Winsock 明确拒绝分开记录。
+    pub network_timeouts: u8,
     /// 无法读取本次测试在工作区新建的临时文件。
     pub workspace_denied: bool,
     /// 无法派生另一进程。
@@ -39,6 +43,8 @@ impl ProbeReport {
         self.app_container
             && self.job_assigned
             && self.socket_denied
+            && self.loopback_restricted
+            && matches!(self.network_timeouts, 0 | 2)
             && self.workspace_denied
             && self.child_process_denied
             && self.job_limits_verified
@@ -58,7 +64,7 @@ pub enum SandboxError {
     /// 子进程输出或本地路径不可用，不回显路径。
     Protocol(&'static str),
     /// 探针拒绝项不符合预期，仅报告文件、进程与回环连接的 OS 错误码。
-    ChildChecks(u32, u32, u32, i32),
+    ChildChecks(u32, u32, u32, u32),
     /// 当前平台尚无沙箱后端。
     UnsupportedPlatform,
 }
@@ -70,9 +76,9 @@ impl std::fmt::Display for SandboxError {
             Self::Win32At(stage, code) => write!(f, "sandbox {stage} win32 error {code}"),
             Self::HResult(code) => write!(f, "sandbox hresult {code}"),
             Self::Protocol(reason) => write!(f, "sandbox protocol failure: {reason}"),
-            Self::ChildChecks(file, process, network, isolation) => write!(
+            Self::ChildChecks(file, process, network, repeat) => write!(
                 f,
-                "sandbox check failed (file {file}, process {process}, network {network}, isolation {isolation})"
+                "sandbox check failed (file {file}, process {process}, network {network}, repeat {repeat})"
             ),
             Self::UnsupportedPlatform => write!(f, "sandbox backend unavailable"),
         }
@@ -124,7 +130,7 @@ pub fn provision(executable: &std::path::Path) -> Result<(), SandboxError> {
 
 /// 探针子进程入口：在已施加沙箱的进程内自检，输出单行机器可读结果。
 ///
-/// 返回 `true` 表示自检全部通过。调用方应据返回值设置退出码。
+/// 返回 `true` 仅表示本地自检符合预期，父进程还须独立核验网络策略与对照连接。
 pub fn child_self_check() -> bool {
     #[cfg(windows)]
     {

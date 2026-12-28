@@ -8,6 +8,8 @@ fn all_os_checks_and_a_clean_exit_are_required() {
         job_assigned: true,
         job_limits_verified: true,
         socket_denied: true,
+        loopback_restricted: true,
+        network_timeouts: 2,
         workspace_denied: true,
         child_process_denied: true,
         child_exit_code: 0,
@@ -28,6 +30,14 @@ fn all_os_checks_and_a_clean_exit_are_required() {
         },
         ProbeReport {
             socket_denied: false,
+            ..report
+        },
+        ProbeReport {
+            loopback_restricted: false,
+            ..report
+        },
+        ProbeReport {
+            network_timeouts: 1,
             ..report
         },
         ProbeReport {

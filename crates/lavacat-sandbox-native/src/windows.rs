@@ -38,6 +38,7 @@ use windows_sys::Win32::{
 
 mod acl;
 mod checks;
+mod loopback;
 mod profile;
 mod token;
 pub(super) use acl::provision;
@@ -297,16 +298,17 @@ pub fn probe_with(executable: &Path) -> Result<ProbeReport, SandboxError> {
     cmdline.extend(wide(OsStr::new(&format!("\" {}", controls.port))));
     let exe_wide = wide(executable.as_os_str());
     let mut profile = profile::Profile::open()?;
-    let result = run(&profile.sid, &exe_wide, &mut cmdline);
+    let result = run(&profile.sid, &exe_wide, &mut cmdline, &controls);
     profile.close()?;
-    let report = result?;
-    controls
-        .verify()
-        .map_err(|_| SandboxError::Protocol("control_connection"))?;
-    Ok(report)
+    result
 }
 
-fn run(sid: &Sid, exe_wide: &[u16], cmdline: &mut [u16]) -> Result<ProbeReport, SandboxError> {
+fn run(
+    sid: &Sid,
+    exe_wide: &[u16],
+    cmdline: &mut [u16],
+    controls: &Controls,
+) -> Result<ProbeReport, SandboxError> {
     let capabilities = SECURITY_CAPABILITIES {
         AppContainerSid: sid.0,
         Capabilities: ptr::null_mut(),
@@ -385,6 +387,7 @@ fn run(sid: &Sid, exe_wide: &[u16], cmdline: &mut [u16]) -> Result<ProbeReport, 
     // The private kill-on-close job cleans up even on a failed verification.
     job.verify(process.0)?;
     token::verify(process.0, sid)?;
+    loopback::require_restricted(sid)?;
     // SAFETY: the only primary thread is suspended from creation.
     if unsafe { ResumeThread(thread.0) } != 1 {
         return Err(last_error("resume"));
@@ -400,13 +403,17 @@ fn run(sid: &Sid, exe_wide: &[u16], cmdline: &mut [u16]) -> Result<ProbeReport, 
     }
     let checks =
         read_checks(&read).map_err(|_| SandboxError::Win32At("child_report_exit", code))?;
-    let (workspace_denied, child_process_denied, socket_denied) = checks.denied();
+    loopback::require_restricted(sid)?;
+    controls
+        .verify()
+        .map_err(|_| SandboxError::Protocol("control_connection"))?;
+    let (workspace_denied, child_process_denied, socket_denied) = checks.observations();
     if !(workspace_denied && child_process_denied && socket_denied) {
         return Err(SandboxError::ChildChecks(
             checks.file,
             checks.process,
             checks.network,
-            checks.isolation,
+            checks.repeat,
         ));
     }
     Ok(ProbeReport {
@@ -416,6 +423,8 @@ fn run(sid: &Sid, exe_wide: &[u16], cmdline: &mut [u16]) -> Result<ProbeReport, 
         workspace_denied,
         child_process_denied,
         socket_denied,
+        loopback_restricted: true,
+        network_timeouts: checks.timeouts(),
         child_exit_code: code,
     })
 }
