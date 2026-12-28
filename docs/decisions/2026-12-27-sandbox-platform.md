@@ -42,7 +42,9 @@ Windows 探针复用锁文件已有的 `windows-sys` 与 `tempfile 3.27.0`。
 2. [Job](https://learn.microsoft.com/windows/win32/procthread/job-objects)
    限制单进程提交内存 512 MiB、活跃进程 1 个、单进程用户态 CPU 60 秒。
    启用最后一个句柄关闭时终止，逐项回读，数值必须相等。
-3. 以挂起方式创建。父进程检查成员归属为本次 Job，并用
+3. 以挂起方式创建。探针只通过显式传入的标准句柄通信，使用
+   [DETACHED_PROCESS](https://learn.microsoft.com/windows/win32/procthread/process-creation-flags)
+   脱离控制台，保留单进程上限。父进程检查成员归属为本次 Job，并用
    [GetTokenInformation](https://learn.microsoft.com/windows/win32/api/securitybaseapi/nf-securitybaseapi-gettokeninformation)
    核对 AppContainer 标记、实际 SID 和能力数。确认后才恢复主线程。
 4. 父进程先确认自己能打开工作目录中的新建文件、能连上专用 IPv4 回环监听器。

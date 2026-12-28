@@ -24,7 +24,7 @@ use windows_sys::Win32::{
         },
         Pipes::{CreatePipe, PeekNamedPipe},
         Threading::{
-            CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+            CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS,
             DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
             InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
             PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
@@ -348,6 +348,8 @@ fn run(sid: &Sid, exe_wide: &[u16], cmdline: &mut [u16]) -> Result<ProbeReport, 
     startup.StartupInfo.hStdInput = input.as_raw_handle();
     startup.lpAttributeList = attrs.as_ptr();
     let env = profile::environment(sid)?;
+    // The probe uses only the explicit stdio handles. Do not start a hidden
+    // console alongside the sole permitted process in this job.
     let mut info = PROCESS_INFORMATION::default();
     // SAFETY: UTF-16 buffers are NUL-terminated, environment is double-NUL,
     // the extended startup structure and its attribute list remain alive.
@@ -359,7 +361,7 @@ fn run(sid: &Sid, exe_wide: &[u16], cmdline: &mut [u16]) -> Result<ProbeReport, 
             ptr::null(),
             1,
             EXTENDED_STARTUPINFO_PRESENT
-                | CREATE_NO_WINDOW
+                | DETACHED_PROCESS
                 | CREATE_UNICODE_ENVIRONMENT
                 | CREATE_SUSPENDED,
             env.as_ptr().cast(),
