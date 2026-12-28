@@ -1,5 +1,9 @@
 use super::*;
-use crate::{FRAME_SLOTS, MAX_SNAPSHOT_BYTES, protocol::Published, snapshot::LayoutSnapshot};
+use crate::{
+    MAX_SNAPSHOT_BYTES,
+    protocol::Published,
+    snapshot::{Credits, LayoutSnapshot},
+};
 use ipc_channel::ipc::IpcSharedMemory;
 use lavacat_page::pipeline::ContainerScrollArea;
 use std::collections::HashMap;
@@ -19,8 +23,7 @@ enum Key {
 
 #[derive(Default)]
 pub(crate) struct Publisher {
-    slots: [Option<u64>; FRAME_SLOTS],
-    cursor: usize,
+    credits: Credits,
     cache: HashMap<Key, u32>,
     // Pin addresses used as keys. Bytes are also charged to the process cap.
     images: Vec<Arc<Image>>,
@@ -29,21 +32,11 @@ pub(crate) struct Publisher {
 
 impl Publisher {
     pub(crate) fn usage(&self) -> (usize, usize) {
-        (self.bytes, self.slots.iter().flatten().count())
+        (self.bytes, self.credits.used())
     }
 
     pub fn release(&mut self, released: Vec<(u8, u64)>) -> Result<(), RunnerError> {
-        for (index, sequence) in released {
-            let slot = self
-                .slots
-                .get_mut(index as usize)
-                .ok_or_else(|| error("invalid frame slot"))?;
-            if *slot != Some(sequence) {
-                return Err(error("stale frame credit"));
-            }
-            *slot = None;
-        }
-        Ok(())
+        self.credits.release(&released)
     }
 
     pub fn publish(
@@ -54,10 +47,7 @@ impl Publisher {
         video: &HashMap<usize, u64>,
         bars: Vec<ContainerScrollArea>,
     ) -> Result<Published, RunnerError> {
-        let slot = (0..FRAME_SLOTS)
-            .map(|i| (self.cursor + i) % FRAME_SLOTS)
-            .find(|&i| self.slots[i].is_none())
-            .ok_or_else(|| error("all layout slots are in use"))?;
+        let slot = self.credits.next()?;
         let mut batch = Batch::default();
         snapshot.display = DisplayList {
             page: batch.list(self, scene, video)?,
@@ -89,13 +79,12 @@ impl Publisher {
         });
         // Publish only after every validation/allocation succeeded. A failed
         // frame neither consumes a credit nor advances the peer's asset table.
+        self.credits.accept(slot, snapshot.sequence)?;
         self.bytes += batch.bytes.len();
         self.images.extend(batch.images);
         self.cache.extend(batch.keys);
-        self.slots[slot] = Some(snapshot.sequence);
-        self.cursor = (slot + 1) % FRAME_SLOTS;
         Ok(Published {
-            slot: slot as u8,
+            slot,
             memory,
             assets,
         })
@@ -247,7 +236,10 @@ impl Batch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ABI_VERSION, LayoutFrame, snapshot::LayoutNode};
+    use crate::{
+        ABI_VERSION,
+        snapshot::{FrameInbox, LayoutNode},
+    };
 
     fn frame(sequence: u64) -> LayoutSnapshot {
         LayoutSnapshot {
@@ -268,8 +260,7 @@ mod tests {
     #[test]
     fn complete_display_list_preserves_paint_order_resources_and_tile_clips() {
         let mut publisher = Publisher::default();
-        let mut assets = Assets::default();
-        let (tx, rx) = std::sync::mpsc::channel();
+        let mut inbox = FrameInbox::default();
         let rect = Rect {
             x: 12.,
             y: 15.,
@@ -328,7 +319,7 @@ mod tests {
             images: vec![image],
         };
         for seq in 1..=6 {
-            publisher.release(rx.try_iter().collect()).unwrap();
+            publisher.release(inbox.take_releases().unwrap()).unwrap();
             let publication = publisher
                 .publish(
                     frame(seq),
@@ -340,7 +331,7 @@ mod tests {
                 .unwrap();
             assert_eq!(publication.slot, (seq as u8 - 1) % 3);
             assert_eq!(publication.assets.is_some(), seq == 1);
-            let view = LayoutFrame::receive(publication, &mut assets, tx.clone()).unwrap();
+            let view = inbox.receive(publication).unwrap();
             assert_eq!(view.scene_for_band(0., 256., |_| None), scene);
             assert_eq!(
                 view.scene_for_band(500., 756., |_| None).commands,
@@ -349,11 +340,148 @@ mod tests {
         }
     }
 
+    fn publication(slot: u8, sequence: u64) -> Published {
+        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&frame(sequence)).unwrap();
+        Published {
+            slot,
+            memory: IpcSharedMemory::from_bytes(&bytes),
+            assets: None,
+        }
+    }
+
+    #[test]
+    fn receipt_checks_the_ring_sequence_and_last_reader_independently() {
+        let mut inbox = FrameInbox::default();
+        for bad in [publication(3, 1), publication(1, 1), publication(0, 0)] {
+            assert!(inbox.receive(bad).is_err());
+        }
+        let first = inbox.receive(publication(0, 1)).unwrap();
+        let pinned = first.clone();
+        drop(first);
+        assert!(inbox.take_releases().unwrap().is_empty());
+        assert!(inbox.receive(publication(0, 2)).is_err());
+        assert!(inbox.receive(publication(1, 1)).is_err());
+        let second = inbox.receive(publication(1, 3)).unwrap();
+        let third = inbox.receive(publication(2, 4)).unwrap();
+        assert!(inbox.receive(publication(0, 5)).is_err());
+        drop(pinned);
+        // A local drop does not grant a credit until the next command.
+        assert!(inbox.receive(publication(0, 5)).is_err());
+        assert_eq!(inbox.take_releases().unwrap(), [(0, 1)]);
+        assert!(inbox.receive(publication(0, 1)).is_err());
+        let replacement = inbox.receive(publication(0, 5)).unwrap();
+        drop(second);
+        drop(replacement);
+        drop(third);
+        assert_eq!(inbox.take_releases().unwrap(), [(1, 3), (0, 5), (2, 4)]);
+        assert!(inbox.take_releases().unwrap().is_empty());
+    }
+
+    #[test]
+    fn invalid_frame_does_not_advance_credits_or_the_asset_table() {
+        let mut inbox = FrameInbox::default();
+        let batch = || AssetBatch {
+            first: 0,
+            entries: vec![AssetInfo::Image {
+                width: 1,
+                height: 1,
+            }],
+            bytes: IpcSharedMemory::from_bytes(&[1, 2, 3, 255]),
+        };
+        let broken = Published {
+            slot: 0,
+            memory: IpcSharedMemory::from_bytes(&[0]),
+            assets: Some(batch()),
+        };
+        assert!(inbox.receive(broken).is_err());
+        assert!(inbox.take_releases().unwrap().is_empty());
+        let valid = Published {
+            assets: Some(batch()),
+            ..publication(0, 1)
+        };
+        let reader = inbox.receive(valid).unwrap();
+        let usage = crate::Usage {
+            frames: 1,
+            retained_frames: 1,
+            asset_bytes: 4,
+            ..Default::default()
+        };
+        assert!(inbox.agrees_with(&usage));
+        assert!(!inbox.agrees_with(&crate::Usage {
+            retained_frames: 0,
+            ..usage
+        }));
+        assert!(!inbox.agrees_with(&crate::Usage { frames: 0, ..usage }));
+        assert!(!inbox.agrees_with(&crate::Usage {
+            asset_bytes: 1,
+            ..usage
+        }));
+        // The same slot and sequence can occur in a fresh service. Releasing
+        // the original reader cannot acknowledge a different generation.
+        drop(inbox);
+        let mut fresh = FrameInbox::default();
+        let current = fresh.receive(publication(0, 1)).unwrap();
+        assert_eq!(reader.sequence(), 1);
+        drop(reader);
+        assert!(fresh.take_releases().unwrap().is_empty());
+        drop(current);
+        assert_eq!(fresh.take_releases().unwrap(), [(0, 1)]);
+    }
+
+    #[test]
+    fn mixed_or_duplicate_releases_do_not_return_partial_credit() {
+        let mut publisher = Publisher::default();
+        for seq in 1..=3 {
+            publisher
+                .publish(
+                    frame(seq),
+                    Scene::default(),
+                    Scene::default(),
+                    &HashMap::new(),
+                    vec![],
+                )
+                .unwrap();
+        }
+        for invalid in [
+            vec![(0, 1), (0, 1)],
+            vec![(0, 1), (3, 4)],
+            vec![(2, 3), (1, 1)],
+            vec![(0, 1), (1, 2), (2, 3), (0, 1)],
+        ] {
+            assert!(publisher.release(invalid).is_err());
+            assert_eq!(publisher.usage(), (0, 3));
+        }
+        publisher.release(vec![(0, 1), (2, 3), (1, 2)]).unwrap();
+        assert_eq!(publisher.usage(), (0, 0));
+    }
+
+    #[test]
+    fn failed_publication_does_not_commit_an_asset_prefix() {
+        let mut assets = Assets::default();
+        let batch = || AssetBatch {
+            first: 0,
+            entries: vec![AssetInfo::Image {
+                width: 1,
+                height: 1,
+            }],
+            bytes: IpcSharedMemory::from_bytes(&[1, 2, 3, 255]),
+        };
+        let mut bad = batch();
+        bad.entries.push(AssetInfo::Image {
+            width: 1,
+            height: 1,
+        });
+        assert!(assets.extend(bad).is_err());
+        assets
+            .extend(batch())
+            .expect("the first index must still be available");
+    }
+
     #[test]
     fn bad_asset_reference_clips_and_stale_acks_do_not_publish() {
         let mut publisher = Publisher::default();
         let mut assets = Assets::default();
-        let (tx, _) = std::sync::mpsc::channel();
+        let mut inbox = FrameInbox::default();
         assert!(publisher.release(vec![(0, 1)]).is_err());
         let mut scene = Scene {
             commands: vec![Command::PopClip],
@@ -368,7 +496,7 @@ mod tests {
                 vec![],
             )
             .unwrap();
-        assert!(LayoutFrame::receive(publication, &mut assets, tx).is_err());
+        assert!(inbox.receive(publication).is_err());
         assert!(publisher.release(vec![(0, 2)]).is_err());
         publisher.release(vec![(0, 1)]).unwrap();
         assert!(publisher.release(vec![(0, 1)]).is_err());

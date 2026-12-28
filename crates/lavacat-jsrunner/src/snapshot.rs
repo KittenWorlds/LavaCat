@@ -55,27 +55,67 @@ impl std::fmt::Debug for LayoutFrame {
             .finish()
     }
 }
-impl LayoutFrame {
-    pub(crate) fn receive(
-        publication: Published,
-        assets: &mut Assets,
-        release: mpsc::Sender<(u8, u64)>,
-    ) -> Result<Self, RunnerError> {
-        if publication.slot as usize >= crate::FRAME_SLOTS {
+mod credits;
+pub(crate) use credits::Credits;
+
+/// Process-local receiver. The control pipe owns one inbox per actual
+/// service generation, so a late drop cannot free a replacement's slot.
+pub(crate) struct FrameInbox {
+    credits: Credits,
+    assets: Assets,
+    release: mpsc::Sender<(u8, u64)>,
+    released: mpsc::Receiver<(u8, u64)>,
+}
+
+impl Default for FrameInbox {
+    fn default() -> Self {
+        let (release, released) = mpsc::channel();
+        Self {
+            credits: Credits::default(),
+            assets: Assets::default(),
+            release,
+            released,
+        }
+    }
+}
+
+impl FrameInbox {
+    pub(crate) fn agrees_with(&self, usage: &crate::Usage) -> bool {
+        usage.retained_frames == self.credits.used()
+            && usage.frames >= self.credits.last_sequence()
+            && usage.asset_bytes == self.assets.byte_len()
+    }
+
+    pub(crate) fn take_releases(&mut self) -> Result<Vec<(u8, u64)>, RunnerError> {
+        let released: Vec<_> = self.released.try_iter().collect();
+        self.credits.release(&released)?;
+        Ok(released)
+    }
+
+    pub(crate) fn receive(&mut self, publication: Published) -> Result<LayoutFrame, RunnerError> {
+        if publication.slot != self.credits.next()? {
             return Err(error("invalid publication slot"));
         }
+        // Stage new references until the whole display list has checked out.
+        // Faces and image data remain shared with all older readers.
+        let mut assets = self.assets.clone();
         if let Some(batch) = publication.assets {
             assets.extend(batch)?;
         }
-        let mut frame = Self::new(publication.memory, assets.clone())?;
+        let mut frame = LayoutFrame::new(publication.memory, assets)?;
+        let sequence = frame.sequence();
+        self.credits.accept(publication.slot, sequence)?;
+        self.assets = frame.assets.clone();
         frame.lease = Some(Arc::new(Lease {
             slot: publication.slot,
-            sequence: frame.sequence(),
-            release,
+            sequence,
+            release: self.release.clone(),
         }));
         Ok(frame)
     }
+}
 
+impl LayoutFrame {
     fn new(memory: IpcSharedMemory, assets: Assets) -> Result<Self, RunnerError> {
         if memory.len() > MAX_SNAPSHOT_BYTES {
             return Err(error("layout frame exceeds budget"));

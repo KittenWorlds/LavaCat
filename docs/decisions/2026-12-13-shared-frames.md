@@ -48,3 +48,24 @@ before constructing any DOM nodes. A single bounded writer per child handles
 backpressure. The deadline covers the entire transaction, including a blocked
 send. A missed deadline invalidates the channel and reaps the child. A stale
 reply cannot complete the next transaction.
+
+## ABI 9 credit checks on both endpoints (#26 T8)
+
+The browser and publisher each own a three-slot ring for one service
+generation. Each verifies the next free slot and a strictly increasing
+nonzero sequence. Failed layouts can leave gaps in that sequence. Only
+the final reader queues a release. Reuse becomes possible when a request
+carries that release to the service. The receiver of a retired service's
+queue is dropped, so an old reader cannot release a replacement's slot.
+
+A release batch is validated on a copy of the ring. The operation commits
+only if every pair matches once. New images and fonts are staged separately
+until the entire batch, frame and credit check have succeeded. The next
+status response must agree with local retained slots, asset bytes and the
+highest accepted sequence. A divergent peer is stopped. The wire format
+and OS mapping permissions are unchanged.
+
+Run the library tests for invalid batches, sequence reuse, malformed frames
+and late acknowledgements, then run the native process and shared-frame
+pixel tests. The process test retains all three frames, checks backpressure,
+drops the final clone, and checks slot counts again before and after reuse.

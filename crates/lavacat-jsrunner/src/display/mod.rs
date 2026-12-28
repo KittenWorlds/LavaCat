@@ -35,6 +35,10 @@ pub(crate) struct Assets {
 }
 
 impl Assets {
+    pub(crate) fn byte_len(&self) -> usize {
+        self.bytes
+    }
+
     pub fn extend(&mut self, batch: AssetBatch) -> Result<(), RunnerError> {
         if batch.first as usize != self.items.len()
             || self.items.len() + batch.entries.len() > MAX_ASSETS
@@ -50,7 +54,7 @@ impl Assets {
             cursor = tail;
             Ok::<_, RunnerError>(item)
         };
-        let items = Arc::make_mut(&mut self.items);
+        let mut items = Vec::with_capacity(batch.entries.len());
         for entry in batch.entries {
             items.push(match entry {
                 AssetInfo::Font { length, index, id } => {
@@ -72,6 +76,7 @@ impl Assets {
         if !cursor.is_empty() {
             return Err(error("trailing resource bytes"));
         }
+        Arc::make_mut(&mut self.items).extend(items);
         self.bytes += batch.bytes.len();
         Ok(())
     }

@@ -30,9 +30,7 @@ pub struct RunnerController {
     policy: LaunchPolicy,
     page_pid: Option<u32>,
     commands: mpsc::SyncSender<Envelope>,
-    release: mpsc::Sender<(u8, u64)>,
-    released: mpsc::Receiver<(u8, u64)>,
-    assets: crate::display::Assets,
+    frames: crate::snapshot::FrameInbox,
     replies: mpsc::Receiver<Response>,
     reader: Option<std::thread::JoinHandle<()>>,
     engine: String,
@@ -115,11 +113,8 @@ impl RunnerController {
                 }
             }
         });
-        let (release, released) = mpsc::channel();
         let mut controller = Self {
-            release,
-            released,
-            assets: Default::default(),
+            frames: Default::default(),
             executable: executable.as_ref().to_owned(),
             timeout,
             child: Some(child),
@@ -240,7 +235,7 @@ impl RunnerController {
             return Err(error("runner is not running; recover from a checkpoint"));
         }
         let envelope = Envelope {
-            released: self.released.try_iter().collect(),
+            released: self.frames.take_releases().inspect_err(|_| self.stop())?,
             request,
         };
         if self.commands.try_send(envelope).is_err() {
@@ -326,7 +321,7 @@ impl RunnerController {
         &mut self,
         publication: crate::protocol::Published,
     ) -> Result<LayoutFrame, RunnerError> {
-        let result = LayoutFrame::receive(publication, &mut self.assets, self.release.clone());
+        let result = self.frames.receive(publication);
         if result.is_err() {
             // Invalid publication or resource references desynchronize the cache.
             self.stop();
@@ -377,8 +372,11 @@ impl RunnerController {
     /// Query the page count, live frame slots and resource usage of an instance.
     pub fn usage(&mut self) -> Result<crate::Usage, RunnerError> {
         match self.request(Request::Status)? {
-            Response::Status(usage) => Ok(usage),
-            _ => Err(error("expected instance usage")),
+            Response::Status(usage) if self.frames.agrees_with(&usage) => Ok(usage),
+            _ => {
+                self.stop();
+                Err(error("inconsistent instance usage"))
+            }
         }
     }
 

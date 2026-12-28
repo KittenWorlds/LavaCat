@@ -482,7 +482,7 @@ mod tests {
             shaper: lavacat_text::ParleyTextShaper::new(),
         }
     }
-    fn frame(state: &mut State, assets: &mut crate::display::Assets) -> crate::LayoutFrame {
+    fn frame(state: &mut State, inbox: &mut crate::snapshot::FrameInbox) -> crate::LayoutFrame {
         match state
             .handle(Request::Layout {
                 width: 400.0,
@@ -490,9 +490,7 @@ mod tests {
             })
             .unwrap()
         {
-            Response::Frame(data) => {
-                crate::LayoutFrame::receive(data, assets, std::sync::mpsc::channel().0).unwrap()
-            }
+            Response::Frame(data) => inbox.receive(data).unwrap(),
             _ => panic!("frame"),
         }
     }

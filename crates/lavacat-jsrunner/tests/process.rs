@@ -389,11 +389,14 @@ fn three_readers_apply_backpressure_and_release_only_after_last_clone() {
     let b = runner.layout(321., 240.).unwrap();
     let c = runner.layout(322., 240.).unwrap();
     drop(a);
+    assert_eq!(runner.usage().unwrap().retained_frames, 3);
     assert!(runner.layout(323., 240.).is_err());
     runner.heartbeat().unwrap();
     drop(retained);
+    assert_eq!(runner.usage().unwrap().retained_frames, 2);
     let d = runner.layout(324., 240.).unwrap();
     assert!(d.sequence() > c.sequence());
+    assert_eq!(runner.usage().unwrap().retained_frames, 3);
     assert_eq!(b.viewport(), [321., 240.]);
     assert_eq!(c.viewport(), [322., 240.]);
     assert!(!d.scene_for_band(0., 240., |_| None).commands.is_empty());
