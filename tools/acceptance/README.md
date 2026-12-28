@@ -86,6 +86,7 @@ tools/acceptance/
 | K3-4 | `/cached` 导航两次 | 第二次不回服务器 | `/stats` 的 `/cached` 仍为 1 |
 | #26 | `/jsrunner.html` → F12 → F6 → Ctrl+T → Ctrl+W | Linux 每次显示 OS sandbox verified，PID 随切换更新，计数保持 | 用 `/proc/PID/status` 核对 NSpid 末项 1、NoNewPrivs 1、Seccomp 2、相对父进程新增过滤器、CapEff 0。其他平台只记录 unverified |
 | #26 T4 / T8 | `/broker.html` → F6 → 新建标签打开 `/jsrunner.html` → Ctrl+Tab 返回 | 前页色块、字体与外部脚本结果保持，两个标签内容互不串用 | 记录切换前后 `/stats`，前页文档和资源不应重新请求。私有帧、恢复包复用和信用额由 JsRunner 库测试与进程测试核对 |
+| #26 T4 | `/jsrunner.html` → 点击计数 → 向下键 → F6 → 再点击 | 计数为 2，向下键的默认滚动被取消 | 进程测试另核对带 URL 凭据的图标和媒体候选被跳过，保留同一媒体后续的匿名候选 |
 | #26 T5 | `/jsrunner.html` → 计数加一 → 自动降低测试页 RSS 限额 | 受限页退出，进程号改变，点击后计数为 2 | `/stats` 文档请求次数不变，F12 的 RSS 与恢复计数各加一 |
 | #26 | `/broker.html` → F6 切换引擎 | 保留绿色的“外部脚本已执行”、等宽文字和色块 | `/stats` 中 `/broker.css`、`/broker.js`、`/core/dot.png`、`/font/space-mono.ttf` 各增加一次，切换时不再请求 |
 | #26 | `/budget.html` → 超限文档 | 子资源失败仅跳过该项，页面内脚本仍可用。超限文档显示“响应体超出预算” | `/stats` 中 `/budget/large.css`、`/budget/large.js`、`/budget/large.html` 各一次 |

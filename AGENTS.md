@@ -306,6 +306,8 @@ shared private wire modules. `display` contains the archived paint stream and
 its resource table. `snapshot/credits` checks slot reuse and sequence numbers on
 each side of the channel. See [shared frames](docs/decisions/2026-12-13-shared-frames.md).
 
+`controller/effects` checks [page replies](docs/decisions/2026-12-28-page-effects.md)
+against the browser's input batch before any host action or frame commit.
 [Subresource broker](docs/decisions/2026-12-27-resource-broker.md) and
 [font registration acknowledgments](docs/decisions/2026-12-27-session-fonts.md) · ABI 9.
 Only the controller owns HTTP transport. Build each service executable with

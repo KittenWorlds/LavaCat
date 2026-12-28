@@ -1,4 +1,5 @@
 mod broker;
+mod effects;
 mod isolation;
 mod pool;
 mod recovery;
@@ -38,6 +39,7 @@ pub struct RunnerController {
     checkpoint: Option<Arc<[u8]>>,
     viewport: Option<[f32; 2]>,
     suspended: bool,
+    pressed: bool,
     recovery: Option<recovery::Recovery>,
 }
 impl RunnerController {
@@ -128,6 +130,7 @@ impl RunnerController {
             checkpoint: None,
             viewport: None,
             suspended: false,
+            pressed: false,
             recovery: None,
         };
         let remaining = controller.send_with_deadline(started, move || {
@@ -293,6 +296,7 @@ impl RunnerController {
         })?;
         self.checkpoint = None;
         self.viewport = None;
+        self.pressed = false;
         self.recovery = None;
         self.checkpoint()
     }
@@ -487,11 +491,18 @@ impl RunnerController {
         request: Request,
         load: Option<&broker::Load>,
     ) -> Result<PageUpdate, RunnerError> {
-        let Response::Page(reply) = self.request(request)? else {
+        let grant = effects::Grant::for_request(&request, std::mem::take(&mut self.pressed));
+        let Response::Page(mut reply) = self.request(request)? else {
             self.stop();
             return Err(error("expected page update"));
         };
+        if !grant.allows(&reply.effects) || (load.is_none() && reply.registered_fonts != 0) {
+            self.stop();
+            return Err(error("invalid page effects"));
+        }
+        effects::filter_sources(&mut reply.effects);
         let frame = reply.frame.map(|f| self.accept_frame(f)).transpose()?;
+        self.pressed = grant.pressed;
         if let Some(load) = load {
             load.registered_fonts(reply.registered_fonts);
         }

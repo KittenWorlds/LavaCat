@@ -595,6 +595,24 @@ fn browser_hit_testing_navigation_and_scroll_chaining_are_runner_local() {
 }
 
 #[test]
+fn browser_filters_non_anonymous_media_and_icon_candidates_before_dispatch() {
+    let mut runner = controller();
+    let update = runner
+        .open_page(nav(
+            "<link rel=icon href='https://name@example.test/icon.ico'>\
+         <audio><source src='https://name@example.test/first.ogg'>\
+         <source src='second.ogg'></audio>",
+        ))
+        .unwrap();
+    assert!(update.effects.favicon.is_none());
+    let media = update.effects.media.unwrap();
+    assert_eq!(media.len(), 1);
+    assert!(media[0].specified);
+    assert_eq!(media[0].urls, ["https://example.test/path/second.ogg"]);
+    runner.heartbeat().unwrap();
+}
+
+#[test]
 fn browser_media_state_and_completions_precede_the_next_task() {
     let mut runner = controller();
     let update = runner

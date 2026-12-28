@@ -36,6 +36,21 @@ pub use snapshot::{LayoutFrame, LayoutNodeView};
 #[cfg(any(feature = "controller", feature = "service"))]
 const MAX_URL_BYTES: usize = 64 * 1024;
 
+#[cfg(any(feature = "controller", feature = "service"))]
+pub(crate) const MAX_COPY_BYTES: usize = 1024 * 1024;
+
+#[cfg(any(feature = "controller", feature = "service"))]
+impl KeyInput {
+    // HTML §6.4. Only a non-shortcut keydown can activate this document.
+    pub(crate) fn activates(&self) -> bool {
+        self.down
+            && self.key != "Escape"
+            && !self.modifiers.ctrl
+            && !self.modifiers.meta
+            && !self.modifiers.alt
+    }
+}
+
 /// Protocol ABI. A distribution must agree before a context can be created.
 pub const ABI_VERSION: u32 = 9;
 /// The browser consolidates at most four inactive tabs in one process.

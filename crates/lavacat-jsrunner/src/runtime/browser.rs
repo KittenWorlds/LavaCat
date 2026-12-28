@@ -373,6 +373,7 @@ impl Browser {
     }
 
     fn key(&mut self, key: KeyInput, effects: &mut PageEffects) {
+        let activate = key.activates();
         let mut e = KeyboardEvent::new(if key.down { "keydown" } else { "keyup" }, true, true);
         e.key = key.key;
         e.code = key.code;
@@ -381,7 +382,6 @@ impl Browser {
         e.shift_key = key.modifiers.shift;
         e.alt_key = key.modifiers.alt;
         e.meta_key = key.modifiers.meta;
-        let activate = key.down && e.key != "Escape" && !e.ctrl_key && !e.meta_key && !e.alt_key;
         let root = self.page.document.borrow().root();
         let allowed = self.dispatch(root, e.into(), activate, effects);
         let mut copied = None;
@@ -397,7 +397,7 @@ impl Browser {
                 }
                 KeyAction::Copy => {
                     let text = self.selection.text(map);
-                    if !text.is_empty() && text.len() <= 1024 * 1024 {
+                    if !text.is_empty() && text.len() <= crate::MAX_COPY_BYTES {
                         copied = Some(text);
                     }
                 }
