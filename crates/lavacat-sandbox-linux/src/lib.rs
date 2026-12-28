@@ -5,7 +5,7 @@
 
 use std::{
     fs, io,
-    os::unix::{fs::MetadataExt, process::CommandExt},
+    os::unix::process::CommandExt,
     process::{Child, Command, Stdio},
 };
 
@@ -30,7 +30,18 @@ pub enum Error {
     Unsupported,
     /// The kernel refused a namespace request.
     Namespace,
-    /// The namespaces were not observably different.
+    /// The procfs link was unavailable. Record only the category and errno.
+    NamespaceRead {
+        /// Fixed kernel namespace type.
+        kind: &'static str,
+        /// Whether unshare had already succeeded.
+        after: bool,
+        /// Numeric OS error, zero when unavailable.
+        errno: i32,
+    },
+    /// The link did not identify a fresh namespace of the expected type.
+    NamespaceIdentity(&'static str),
+    /// Process identity or a live confinement check failed.
     Verification,
     /// A hard or soft limit could not be enforced.
     Limits,
@@ -40,17 +51,33 @@ pub enum Error {
     Filter,
 }
 
-fn namespace_ids() -> Result<[u64; 3], Error> {
-    let id = |path| {
-        fs::metadata(path)
-            .map(|m| m.ino())
-            .map_err(|_| Error::Verification)
-    };
-    Ok([
-        id("/proc/self/ns/user")?,
-        id("/proc/self/ns/mnt")?,
-        id("/proc/self/ns/net")?,
-    ])
+const NAMESPACES: [&str; 3] = ["user", "mnt", "net"];
+
+// namespaces(7) exposes these as e.g. mnt:[4026531841]. Read the
+// kernel's identifier directly, without following the link into nsfs.
+fn namespace_id(kind: &'static str, link: &std::path::Path) -> Result<u64, Error> {
+    link.to_str()
+        .and_then(|s| s.strip_prefix(kind))
+        .and_then(|s| s.strip_prefix(":["))
+        .and_then(|s| s.strip_suffix(']'))
+        .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse().ok())
+        .filter(|&id| id != 0)
+        .ok_or(Error::NamespaceIdentity(kind))
+}
+
+fn namespace_ids(after: bool) -> Result<[u64; 3], Error> {
+    let mut ids = [0; 3];
+    for (id, kind) in ids.iter_mut().zip(NAMESPACES) {
+        let link =
+            fs::read_link(format!("/proc/self/ns/{kind}")).map_err(|err| Error::NamespaceRead {
+                kind,
+                after,
+                errno: err.raw_os_error().unwrap_or(0),
+            })?;
+        *id = namespace_id(kind, &link)?;
+    }
+    Ok(ids)
 }
 
 /// Build the browser's command without inheriting secrets or user profiles.
@@ -110,16 +137,18 @@ fn limits() -> Result<(), Error> {
 /// # Errors
 /// Any failed isolation step, launch failure or unsuccessful exit is fatal.
 pub fn supervise() -> Result<(), Error> {
-    let before = namespace_ids()?;
+    let before = namespace_ids(false)?;
     let flags = libc::CLONE_NEWUSER | libc::CLONE_NEWNS | libc::CLONE_NEWPID | libc::CLONE_NEWNET;
     // SAFETY: unshare takes only flags and affects this disposable process.
     // The kernel requires a single thread for CLONE_NEWUSER.
     if unsafe { libc::unshare(flags) } != 0 {
         return Err(Error::Namespace);
     }
-    let after = namespace_ids()?;
-    if before.iter().zip(after).any(|(old, new)| *old == new) {
-        return Err(Error::Verification);
+    let after = namespace_ids(true)?;
+    for ((old, new), kind) in before.into_iter().zip(after).zip(NAMESPACES) {
+        if old == new {
+            return Err(Error::NamespaceIdentity(kind));
+        }
     }
     limits()?;
     // Reopen the same executable, not a path which could be replaced after
@@ -300,6 +329,24 @@ fn confined(status: &str, pid: u32, supervisor: u32, inherited: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{Error, confined, verified_pid};
+
+    #[test]
+    fn accepts_only_kernel_namespace_links_of_the_expected_type() {
+        use std::path::Path;
+        let id = |link: &str| super::namespace_id("mnt", Path::new(link));
+        assert_eq!(id("mnt:[4026531841]"), Ok(4026531841));
+        for s in [
+            "",
+            "mnt:[]",
+            "mnt:[0]",
+            "mnt:[+42]",
+            "user:[42]",
+            "mnt:[42]/x",
+            "mnt:[18446744073709551616]",
+        ] {
+            assert_eq!(id(s), Err(Error::NamespaceIdentity("mnt")));
+        }
+    }
 
     #[test]
     fn refuses_empty_ambiguous_and_stale_pid_claims() {

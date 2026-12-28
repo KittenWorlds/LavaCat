@@ -1,6 +1,6 @@
 [package]
 name = "lavacat-sandbox-linux"
-version = "0.1.0"
+version = "0.1.1"
 description = "Linux namespace, syscall and resource limits for LavaCat page services"
 edition.workspace = true
 license.workspace = true

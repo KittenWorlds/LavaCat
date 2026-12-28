@@ -47,7 +47,9 @@ MSRV 1.65，无新增传递包）。其裸系统调用需要调用方保证指�
 1. 浏览器校验发行包，清空监督进程的继承环境，保留 stdin 控制管道和 stdout
    引导管道。监督进程先在单线程调用
    [unshare(2)](https://man7.org/linux/man-pages/man2/unshare.2.html)
-   创建 user、mount、net、PID 命名空间。核对前三者的 inode，保持网络未配置，
+   创建 user、mount、net、PID 命名空间。通过
+   [namespaces(7)](https://man7.org/linux/man-pages/man7/namespaces.7.html)
+   规定的 procfs 符号链接核对前三者的类型和 inode 变化。保持网络未配置，
    不改变宿主挂载，不写 UID 映射，不调整宿主安全策略。
 2. [PID 命名空间](https://man7.org/linux/man-pages/man7/pid_namespaces.7.html)
    只影响后续子进程。监督进程从 `/proc/self/exe` 启动首个子进程。利用
