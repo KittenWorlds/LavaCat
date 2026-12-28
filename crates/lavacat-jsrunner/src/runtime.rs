@@ -27,9 +27,13 @@ pub fn serve(engine: &str, factory: RealmFactory) -> Result<(), RunnerError> {
         use lavacat_sandbox_linux as sandbox;
         let stage = std::env::args_os().nth(2);
         if stage.as_deref() == Some(std::ffi::OsStr::new(sandbox::SUPERVISE)) {
-            return sandbox::supervise().map_err(|_| error("Linux sandbox unavailable"));
+            match sandbox::supervise().map_err(|_| error("Linux sandbox unavailable"))? {
+                sandbox::Role::Finished => return Ok(()),
+                sandbox::Role::Page => true,
+            }
+        } else {
+            false
         }
-        stage.as_deref() == Some(std::ffi::OsStr::new(sandbox::PAGE))
     };
     let (server, name) = IpcOneShotServer::<Bootstrap>::new()
         .map_err(|e| error(format!("create bootstrap: {e}")))?;

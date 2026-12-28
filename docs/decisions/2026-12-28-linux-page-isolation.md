@@ -34,6 +34,14 @@ AppContainer 探针，便于后续平台分派。沿用已锁定的 Rust 项目�
 MSRV 1.65，无新增传递包）。其裸系统调用需要调用方保证指针、生命周期和
 返回值检查，逐处标出 SAFETY。没有新增运行时动态库、宿主安装步骤或特权助手。
 
+将已有的 rustix 从 1.1.5 升至修复 [RUSTSEC-2026-0486](https://rustsec.org/advisories/RUSTSEC-2026-0486.html)
+的 [1.1.6](https://docs.rs/rustix/1.1.6/rustix/)（Bytecode
+Alliance 维护，MIT、Apache-2.0 或 Apache-2.0 WITH LLVM-exception 三选一，
+MSRV 1.65）。使用 event、process、stdio、thread 特性，未新增传递包。通过
+安全 API 管理能力位、pidfd、轮询和进程回收，避免手写 capset 布局及复用
+已失效的 PID。需要保留 libc 的 fork 处理和 close_range 系统调用，两者
+仅用于专用启动进程。不能在已启动线程的浏览器中直接 fork 后执行页面逻辑。
+
 [内核 seccomp 接口](https://docs.kernel.org/userspace-api/seccomp_filter.html)
 直接接受 classic BPF。采用 libc 已定义的 ABI 结构和系统调用号，只生成
 本服务所需的固定规则。需要同时区分错误 ABI、普通拒绝和 pthread 回退，
@@ -45,24 +53,26 @@ MSRV 1.65，无新增传递包）。其裸系统调用需要调用方保证指�
 ## 启动与回收
 
 1. 浏览器校验发行包，清空监督进程的继承环境，保留 stdin 控制管道和 stdout
-   引导管道。监督进程先用 `O_PATH | O_CLOEXEC` 固定 `/proc/self/exe`
-   对应的已验证 ELF 文件，再在单线程调用
+   引导管道。stderr 接空设备，HOME 和 XDG 配置、缓存、数据目录指向
+   `/nonexistent`。在启动监督进程的 exec 前利用
+   [close_range(2)](https://man7.org/linux/man-pages/man2/close_range.2.html)
+   设置 CLOEXEC，移除非标准描述符。新启动的单线程监督进程调用
    [unshare(2)](https://man7.org/linux/man-pages/man2/unshare.2.html)
    创建 user、mount、net、PID 命名空间。通过
    [namespaces(7)](https://man7.org/linux/man-pages/man7/namespaces.7.html)
    规定的 procfs 符号链接核对前三者的类型和 inode 变化。保持网络未配置，
    不改变宿主挂载，不写 UID 映射，不调整宿主安全策略。
 2. [PID 命名空间](https://man7.org/linux/man-pages/man7/pid_namespaces.7.html)
-   只影响后续子进程。Ubuntu 原生探针在切换命名空间后重新执行
-   `/proc/self/exe` 时曾返回 EACCES。改用
-   [execveat(2)](https://man7.org/linux/man-pages/man2/execveat.2.html)
-   的 `AT_EMPTY_PATH` 执行已固定的映像，由内核复核执行权限，失败不回退。
-   仅使用固定参数与四项隔离目录配置，映像描述符随 exec 关闭。利用
-   [close_range(2)](https://man7.org/linux/man-pages/man2/close_range.2.html)
-   设置 CLOEXEC，移除非标准描述符。设置 no_new_privs 和
-   [父进程死亡信号](https://man7.org/linux/man-pages/man2/pr_set_pdeathsig.2const.html)。
-   stdin 与 stderr 接空设备，HOME 和 XDG 配置、缓存、数据目录指向
-   `/nonexistent`，不沿用用户配置或环境变量。
+   只影响后续子进程。Ubuntu x86-64 与 ARM64 原生探针均在切换命名空间后
+   拒绝二次 exec，路径和预先打开的映像描述符都返回 EACCES。
+   监督进程先设置 no_new_privs 和资源限制，清空 ambient、effective、
+   permitted、inheritable [能力集](https://man7.org/linux/man-pages/man7/capabilities.7.html)
+   并回读，再从已验证且未启动任何线程的映像
+   [fork(2)](https://man7.org/linux/man-pages/man2/fork.2.html) 一次。
+   新用户命名空间需要单线程，创建后直到 fork 都没有并行操作。此时不存在页面数据、
+   引擎或 IPC 实例。子进程设置
+   [父进程死亡信号](https://man7.org/linux/man-pages/man2/pr_set_pdeathsig.2const.html)，
+   将 stdin 接空设备，核实监督进程仍为父进程、内部 PID 为 1 且已失去上述能力。
 3. 此时只建立一次性 IPC 并接收可信的通道句柄。沿用 Parley / fontique 的
    默认系统字体发现与 CSS Fonts §5.2 匹配。只预载规范化后位于
    `/usr/share/fonts` 或 `/usr/local/share/fonts` 的普通字体文件。最多遍历
@@ -77,12 +87,14 @@ MSRV 1.65，无新增传递包）。其裸系统调用需要调用方保证指�
    返回 ENOSYS 让 pthread 使用可检查标志的 clone。禁止新进程与 exec。
 5. 只有新线程启动成功才能发送 Hello。浏览器直接读
    [proc_pid_status(5)](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html)
-   核对父子关系、NSpid、NoNewPrivs、空的 CapEff / CapPrm / CapAmb、
+   核对父子关系、NSpid、NoNewPrivs、空的 CapEff / CapPrm / CapInh / CapAmb、
    Seccomp 模式和相对监督进程新增的过滤器。无须启用可选的 proc children
    接口。缺少证据、超时或进程退出均不发送导航、检查点或脚本。
 6. 恢复、引擎切换、后台合并、内存压力后的重建与前台提升均继承原策略，
-   禁止混用不同策略的进程池。浏览器关闭控制管道后，监督进程终止并回收
-   页面。监督进程无响应时浏览器在 500 ms 后强制结束并回收它。
+   禁止混用不同策略的进程池。监督进程恢复 SIGCHLD 默认行为，同时监听
+   [pidfd](https://man7.org/linux/man-pages/man2/pidfd_open.2.html) 和控制管道。
+   浏览器关闭管道后，监督进程通过 pidfd 终止页面并用 waitpid 回收它。
+   监督进程无响应时浏览器在 500 ms 后强制结束并回收它。
 
 ## 限制与复测
 
@@ -96,7 +108,7 @@ MSRV 1.65，无新增传递包）。其裸系统调用需要调用方保证指�
 
 这是 Linux 进程隔离，暂不提供站点隔离、Windows 或 macOS 沙箱、内核漏洞
 防护或 Chromium 完整策略。Linux 需要支持 user namespaces、CLOEXEC
-close_range、seccomp TSYNC、可读 procfs 和系统字体。若主机限制用户命名
+close_range、pidfd、seccomp TSYNC、可读 procfs 和系统字体。若主机限制用户命名
 空间，应使用支持这些能力的测试机，不要关闭宿主保护。运行以下严格检查，
 再按[原生窗口验收](../../tools/acceptance/README.md)检查日志与实际进程。
 

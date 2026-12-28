@@ -3,12 +3,10 @@
 #![cfg(target_os = "linux")]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+use rustix::process::{self, Pid, Signal};
 use std::{
     fs, io,
-    os::{
-        fd::AsRawFd,
-        unix::{fs::OpenOptionsExt, process::CommandExt},
-    },
+    os::unix::process::CommandExt,
     process::{Child, Command, Stdio},
 };
 
@@ -21,8 +19,6 @@ mod filter;
 
 /// Request a disposable supervisor. Browser-supplied, never an HTML option.
 pub const SUPERVISE: &str = "--linux-sandbox";
-/// Private second stage, created only by the supervisor.
-pub const PAGE: &str = "--linux-page-init";
 /// Runtime-only capability. An installed manifest is not proof of enforcement.
 pub const ENFORCED: &str = "linux-isolated-v1";
 
@@ -48,9 +44,9 @@ pub enum Error {
     Verification,
     /// A hard or soft limit could not be enforced.
     Limits,
-    /// Could not pin the running image before the namespace transition.
-    Image(i32),
-    /// Child setup or execution failed before the application entry point.
+    /// Could not drop or verify kernel privileges.
+    Privileges,
+    /// Fork failed before the application entry point.
     Spawn(i32),
     /// The isolated page stopped before successful completion.
     ChildExit(Option<i32>),
@@ -95,10 +91,31 @@ pub fn command(path: &std::path::Path) -> Command {
     let mut cmd = Command::new(path);
     cmd.args(["--lavacat-jsrunner", SUPERVISE])
         .env_clear()
+        .env("HOME", "/nonexistent")
+        .env("XDG_CONFIG_HOME", "/nonexistent")
+        .env("XDG_DATA_HOME", "/nonexistent")
+        .env("XDG_CACHE_HOME", "/nonexistent")
         // EOF tells the supervisor to kill and reap even a stuck page.
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    // SAFETY: the child runs only close_range and errno capture before
+    // exec. CLOEXEC preserves the exec-error pipe until the image changes.
+    // The fresh supervisor and its future page inherit no other handles.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::syscall(
+                libc::SYS_close_range,
+                3_u32,
+                u32::MAX,
+                libc::CLOSE_RANGE_CLOEXEC,
+            ) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     cmd
 }
 
@@ -138,22 +155,40 @@ fn limits() -> Result<(), Error> {
     Ok(())
 }
 
-/// Run in a fresh single-threaded **supervisor** before IPC bootstrap. Linux
-/// unshare(2) applies CLONE_NEWPID only to the first child, hence the re-exec.
-/// No host mount, UID map or system setting is changed. The controller
-/// keeps the stdin pipe open for the service lifetime.
+/// Only the child enters the service. A supervisor never handles IPC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// The control lease ended, or the page exited successfully.
+    Finished,
+    /// Fresh PID 1, still awaiting trusted channel and font initialization.
+    Page,
+}
+
+fn drop_privileges() -> Result<(), Error> {
+    use rustix::thread::{self, CapabilitySet, CapabilitySets};
+    let none = CapabilitySets {
+        effective: CapabilitySet::empty(),
+        permitted: CapabilitySet::empty(),
+        inheritable: CapabilitySet::empty(),
+    };
+    thread::set_no_new_privs(true).map_err(|_| Error::Privileges)?;
+    thread::clear_ambient_capability_set().map_err(|_| Error::Privileges)?;
+    thread::set_capabilities(None, none).map_err(|_| Error::Privileges)?;
+    if thread::capabilities(None) != Ok(none) || thread::no_new_privs() != Ok(true) {
+        return Err(Error::Privileges);
+    }
+    Ok(())
+}
+
+/// Enter only from the dedicated, freshly executed single-threaded supervisor,
+/// before IPC initialization. Linux applies CLONE_NEWPID to the first child.
+/// The controller keeps the stdin pipe open for the service lifetime.
 ///
 /// # Errors
 /// Any failed isolation step, launch failure or unsuccessful exit is fatal.
-pub fn supervise() -> Result<(), Error> {
-    // Pin the exact image while still in the original mount namespace.
-    // O_PATH holds no read capability. The descriptor closes on successful
-    // exec. No pathname lookup or second installation check in the child.
-    let image = fs::File::options()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_CLOEXEC)
-        .open("/proc/self/exe")
-        .map_err(|err| Error::Image(err.raw_os_error().unwrap_or(0)))?;
+pub fn supervise() -> Result<Role, Error> {
+    let null = fs::File::open("/dev/null").map_err(|_| Error::Launch)?;
+    let supervisor = outer_pid(&self_status()?)?;
     let before = namespace_ids(false)?;
     let flags = libc::CLONE_NEWUSER | libc::CLONE_NEWNS | libc::CLONE_NEWPID | libc::CLONE_NEWNET;
     // SAFETY: unshare takes only flags and affects this disposable process.
@@ -168,104 +203,73 @@ pub fn supervise() -> Result<(), Error> {
         }
     }
     limits()?;
-    let stage = std::ffi::CString::new(PAGE).map_err(|_| Error::Launch)?;
-    // Command supplies the stdio setup, exec-error channel and Child reaper.
-    // The pre-exec hook always replaces the image or returns an error. There
-    // is no fallback to the nominal path or to a less restricted service.
-    let mut cmd = Command::new("/proc/self/exe");
-    cmd.env_clear()
-        .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::null());
-    // SAFETY: after fork, perform only direct system calls and capture errno.
-    // CLOEXEC preserves Rust's exec error pipe until exec and removes all other
-    // inherited non-stdio handles before the trusted page entry runs.
-    unsafe {
-        cmd.pre_exec(move || {
-            if libc::syscall(
-                libc::SYS_close_range,
-                3_u32,
-                u32::MAX,
-                libc::CLOSE_RANGE_CLOEXEC,
-            ) != 0
-                || libc::prctl(
-                    libc::PR_SET_PDEATHSIG,
-                    libc::SIGKILL as libc::c_ulong,
-                    0_usize,
-                    0_usize,
-                    0_usize,
-                ) != 0
-                || libc::prctl(
-                    libc::PR_SET_NO_NEW_PRIVS,
-                    1_usize,
-                    0_usize,
-                    0_usize,
-                    0_usize,
-                ) != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: image and stage are owned by the closure. Both pointer
-            // vectors contain live NUL-terminated strings, followed by NULL.
-            // Linux checks execute permission on the pinned ELF file and
-            // closes all CLOEXEC descriptors when installing the new image.
-            let args = [
-                c"lavacat-page".as_ptr(),
-                c"--lavacat-jsrunner".as_ptr(),
-                stage.as_ptr(),
-                std::ptr::null(),
-            ];
-            let env = [
-                c"HOME=/nonexistent".as_ptr(),
-                c"XDG_CONFIG_HOME=/nonexistent".as_ptr(),
-                c"XDG_DATA_HOME=/nonexistent".as_ptr(),
-                c"XDG_CACHE_HOME=/nonexistent".as_ptr(),
-                std::ptr::null(),
-            ];
-            libc::syscall(
-                libc::SYS_execveat,
-                image.as_raw_fd(),
-                c"".as_ptr(),
-                args.as_ptr(),
-                env.as_ptr(),
-                libc::AT_EMPTY_PATH,
-            );
-            Err(io::Error::last_os_error())
-        });
+    drop_privileges()?;
+    // SAFETY: the dedicated supervisor owns its only child. Restore normal
+    // zombie retention even if the original parent ignored SIGCHLD. This
+    // keeps the PID reserved until waitpid and makes pidfd_open unambiguous.
+    if unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) } == libc::SIG_ERR {
+        return Err(Error::Launch);
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|err| Error::Spawn(err.raw_os_error().unwrap_or(0)))?;
-    drop(cmd);
-    let result = wait_for_page(&mut child);
-    // Reap the PID-namespace init ourselves. A host container's PID 1
-    // might never reap orphans. The page has no copy of this control pipe.
-    let _ = child.kill();
-    child.wait().map_err(|_| Error::Launch)?;
-    result
+    // SAFETY: this fresh executable has never started a thread. NEWUSER
+    // above enforces a single thread and no code since can create one.
+    // Only the initialized launcher and stdio exist. No engine, IPC, browser
+    // state or untrusted input crosses fork. Use libc's atfork handling.
+    let pid = unsafe { libc::fork() };
+    if pid == -1 {
+        return Err(Error::Spawn(
+            io::Error::last_os_error().raw_os_error().unwrap_or(0),
+        ));
+    }
+    if let Some(child) = Pid::from_raw(pid) {
+        drop(null);
+        wait_for_page(child)?;
+        return Ok(Role::Finished);
+    }
+    process::set_parent_process_death_signal(Some(Signal::KILL)).map_err(|_| Error::Launch)?;
+    rustix::stdio::dup2_stdin(&null).map_err(|_| Error::Launch)?;
+    // A parent that died before PR_SET_PDEATHSIG would not signal us.
+    // getppid is zero across PID namespaces, so use the same outer procfs.
+    let status = self_status()?;
+    if std::process::id() != 1 || parent_pid(&status) != Some(supervisor) || !unprivileged(&status)
+    {
+        return Err(Error::Verification);
+    }
+    Ok(Role::Page)
 }
 
-fn wait_for_page(child: &mut Child) -> Result<(), Error> {
-    let mut control = libc::pollfd {
-        fd: libc::STDIN_FILENO,
-        events: libc::POLLIN,
-        revents: 0,
+fn wait_for_page(child: Pid) -> Result<(), Error> {
+    use rustix::event::{PollFd, PollFlags, poll};
+    use rustix::process::{PidfdFlags, WaitOptions, pidfd_open, pidfd_send_signal, waitpid};
+    let Ok(page) = pidfd_open(child, PidfdFlags::empty()) else {
+        // Only this thread can reap the child, and SIGCHLD was reset above.
+        // This cleanup cannot signal a recycled PID. Never continue without a pidfd.
+        let _ = process::kill_process(child, Signal::KILL);
+        let _ = rustix::io::retry_on_intr(|| waitpid(Some(child), WaitOptions::empty()));
+        return Err(Error::Launch);
     };
-    loop {
-        if let Some(status) = child.try_wait().map_err(|_| Error::Launch)? {
-            return status
-                .success()
-                .then_some(())
-                .ok_or(Error::ChildExit(status.code()));
+    let lease = io::stdin();
+    let mut fds = [
+        PollFd::new(&page, PollFlags::IN),
+        PollFd::new(&lease, PollFlags::IN),
+    ];
+    let event = rustix::io::retry_on_intr(|| poll(&mut fds, None));
+    // Any input, EOF, hangup or poll failure ends the controller's lease.
+    // A simultaneous early exit must still be reported to the caller.
+    let stopped = fds[0].revents().is_empty();
+    if stopped {
+        match pidfd_send_signal(&page, Signal::KILL) {
+            Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+            Err(_) => return Err(Error::Launch),
         }
-        // SAFETY: one live pollfd. Any input, EOF or hang-up closes the
-        // controller's lease. Periodically check for an early page exit too.
-        match unsafe { libc::poll(&mut control, 1, 200) } {
-            0 => continue,
-            -1 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => continue,
-            -1 => return Err(Error::Launch),
-            _ => return Ok(()),
-        }
+    }
+    let (_, status) = rustix::io::retry_on_intr(|| waitpid(Some(child), WaitOptions::empty()))
+        .map_err(|_| Error::Launch)?
+        .ok_or(Error::Launch)?;
+    event.map_err(|_| Error::Launch)?;
+    if stopped || status.exit_status() == Some(0) {
+        Ok(())
+    } else {
+        Err(Error::ChildExit(status.exit_status()))
     }
 }
 
@@ -300,11 +304,7 @@ pub fn seal() -> Result<String, Error> {
     limits()?;
     // The host-visible pid is a lookup hint. Linux need not enable
     // CONFIG_CHECKPOINT_RESTORE or expose /proc/.../task/.../children.
-    let status = fs::read_to_string("/proc/self/status").map_err(|_| Error::Verification)?;
-    let pid: u32 = field(&status, "NSpid:")
-        .and_then(|s| s.split_whitespace().next())
-        .and_then(|s| s.parse().ok())
-        .ok_or(Error::Verification)?;
+    let pid = outer_pid(&self_status()?)?;
     filter::seal()?;
     Ok(format!("{ENFORCED}:{pid}"))
 }
@@ -352,24 +352,46 @@ fn field<'a>(status: &'a str, name: &str) -> Option<&'a str> {
         .map(str::trim)
 }
 
+fn self_status() -> Result<String, Error> {
+    fs::read_to_string("/proc/self/status").map_err(|_| Error::Verification)
+}
+
+fn outer_pid(status: &str) -> Result<u32, Error> {
+    field(status, "NSpid:")
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.parse().ok())
+        .filter(|&pid| pid != 0)
+        .ok_or(Error::Verification)
+}
+
+fn parent_pid(status: &str) -> Option<u32> {
+    field(status, "PPid:")?.parse().ok()
+}
+
 fn filters(status: &str) -> Option<u32> {
     field(status, "Seccomp_filters:")?.parse().ok()
 }
 
 fn confined(status: &str, pid: u32, supervisor: u32, inherited: u32) -> bool {
     let field = |name: &str| field(status, name);
-    field("PPid:").and_then(|s| s.parse::<u32>().ok()) == Some(supervisor)
+    parent_pid(status) == Some(supervisor)
         && field("NSpid:").is_some_and(|s| {
             let mut names = s.split_whitespace();
             names.next().and_then(|id| id.parse::<u32>().ok()) == Some(pid)
                 && names.next_back() == Some("1")
         })
         && field("Seccomp:") == Some("2")
-        && field("NoNewPrivs:") == Some("1")
         && filters(status).is_some_and(|count| count > inherited)
-        && ["CapEff:", "CapPrm:", "CapAmb:"]
+        && unprivileged(status)
+}
+
+fn unprivileged(status: &str) -> bool {
+    field(status, "NoNewPrivs:") == Some("1")
+        && ["CapEff:", "CapPrm:", "CapInh:", "CapAmb:"]
             .iter()
-            .all(|name| field(name).and_then(|s| u64::from_str_radix(s, 16).ok()) == Some(0))
+            .all(|name| {
+                field(status, name).and_then(|s| u64::from_str_radix(s, 16).ok()) == Some(0)
+            })
 }
 #[cfg(test)]
 mod tests {
@@ -411,7 +433,7 @@ mod tests {
 
     #[test]
     fn rejects_missing_kernel_evidence_and_mismatched_identity() {
-        let status = "PPid:\t200\nNSpid:\t301 1\nSeccomp:\t2\nNoNewPrivs:\t1\nCapEff:\t0000000000000000\nCapPrm:\t0\nCapAmb:\t0\nSeccomp_filters:\t3\n";
+        let status = "PPid:\t200\nNSpid:\t301 1\nSeccomp:\t2\nNoNewPrivs:\t1\nCapEff:\t0000000000000000\nCapPrm:\t0\nCapInh:\t0\nCapAmb:\t0\nSeccomp_filters:\t3\n";
         assert!(confined(status, 301, 200, 2));
         assert!(!confined(status, 301, 200, 3));
         assert!(!confined(status, 302, 200, 2));
@@ -423,6 +445,7 @@ mod tests {
             ("301 1", "301"),
             ("301 1", "301 2"),
             ("0000", "0001"),
+            ("CapInh:\t0", "CapInh:\t1"),
             ("Seccomp:\t2", "Seccomp:\t0"),
             ("NoNewPrivs:\t1", "NoNewPrivs:\t0"),
         ] {
