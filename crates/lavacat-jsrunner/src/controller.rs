@@ -1,15 +1,17 @@
 mod broker;
+mod isolation;
 mod pool;
 mod recovery;
 use crate::protocol::{Bootstrap, Envelope, Request, Response};
 use crate::{ABI_VERSION, LayoutFrame, RunnerError, error};
 pub use broker::ResourceBroker;
 use ipc_channel::ipc::{self, IpcSender};
+pub use isolation::Isolation;
 pub use pool::BackgroundPool;
 use std::{
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::Child,
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -25,6 +27,8 @@ pub struct RunnerController {
     executable: PathBuf,
     timeout: Duration,
     child: Option<Child>,
+    isolation: Isolation,
+    page_pid: Option<u32>,
     commands: mpsc::SyncSender<Envelope>,
     release: mpsc::Sender<(u8, u64)>,
     released: mpsc::Receiver<(u8, u64)>,
@@ -39,20 +43,27 @@ pub struct RunnerController {
     recovery: Option<recovery::Recovery>,
 }
 impl RunnerController {
-    /// Spawn one engine distribution. The executable selects the engine; it
-    /// cannot be changed inside an instance. ABI is checked before creating DOM.
+    /// Spawn an engine for a trusted embedder, without OS confinement.
     pub fn spawn(executable: impl AsRef<Path>, timeout: Duration) -> Result<Self, RunnerError> {
+        Self::spawn_with_isolation(executable, timeout, Isolation::Trusted)
+    }
+
+    /// Launch one distribution and verify ABI and required isolation before
+    /// any document bytes are sent (HTML §8.1.4, issue #26). No fallback.
+    pub fn spawn_with_isolation(
+        executable: impl AsRef<Path>,
+        timeout: Duration,
+        isolation: Isolation,
+    ) -> Result<Self, RunnerError> {
         if timeout.is_zero() || timeout > Duration::from_secs(60) {
             return Err(error("timeout must be in (0, 60s]"));
         }
         let (commands, commands_rx) = ipc::channel::<Envelope>().map_err(error)?;
         let (replies_tx, replies_rx) = ipc::channel::<Response>().map_err(error)?;
         let installed = crate::distribution::verify_installed(executable.as_ref())?;
-        let mut child = Command::new(executable.as_ref())
-            .arg("--lavacat-jsrunner")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+        let started = Instant::now();
+        let mut child = isolation
+            .command(executable.as_ref())?
             .spawn()
             .map_err(error)?;
         let stdout = child
@@ -67,18 +78,20 @@ impl RunnerController {
                 .map(|_| line);
             let _ = name_tx.send(result);
         });
-        let name = match name_rx.recv_timeout(timeout) {
+        let name = match name_rx.recv_timeout(timeout.saturating_sub(started.elapsed())) {
             Ok(Ok(name))
                 if !name.trim().is_empty() && name.len() <= 1024 && !name.contains('\0') =>
             {
                 name
             }
             _ => {
-                let _ = child.kill();
-                let _ = child.wait();
+                isolation.stop(&mut child);
                 // A descendant may retain stdout; do not join an unbounded read.
                 drop(bootstrap_reader);
-                return Err(error("runner bootstrap failed or timed out"));
+                return Err(error(match isolation {
+                    Isolation::Required => "page sandbox failed to start or timed out",
+                    Isolation::Trusted => "runner bootstrap failed or timed out",
+                }));
             }
         };
         let _ = bootstrap_reader.join();
@@ -108,6 +121,8 @@ impl RunnerController {
             executable: executable.as_ref().to_owned(),
             timeout,
             child: Some(child),
+            isolation,
+            page_pid: None,
             commands: queue,
             replies,
             reader: Some(reader),
@@ -118,7 +133,7 @@ impl RunnerController {
             suspended: false,
             recovery: None,
         };
-        let remaining = controller.send_with_deadline(move || {
+        let remaining = controller.send_with_deadline(started, move || {
             let bootstrap = IpcSender::<Bootstrap>::connect(name.trim().to_owned())
                 .map_err(|e| e.to_string())?;
             bootstrap
@@ -128,7 +143,13 @@ impl RunnerController {
                 })
                 .map_err(|e| e.to_string())
         })?;
-        match controller.receive(remaining)? {
+        let hello = controller
+            .receive(remaining)
+            .map_err(|err| match isolation {
+                Isolation::Required => error("page sandbox readiness check failed"),
+                Isolation::Trusted => err,
+            })?;
+        match hello {
             Response::Hello {
                 abi,
                 engine,
@@ -140,6 +161,11 @@ impl RunnerController {
                     package.engine() == engine && package.version() == version
                 }) =>
             {
+                let child = controller
+                    .child
+                    .as_ref()
+                    .ok_or_else(|| error("runner exited before hello"))?;
+                controller.page_pid = Some(isolation.verify(child, &capabilities)?);
                 controller.engine = engine;
                 controller.version = version;
             }
@@ -167,7 +193,11 @@ impl RunnerController {
 
     /// Operating-system process ID for health diagnostics.
     pub fn process_id(&self) -> Option<u32> {
-        self.child.as_ref().map(Child::id)
+        self.page_pid
+    }
+    /// Whether this live instance passed OS isolation checks at startup.
+    pub fn is_isolated(&self) -> bool {
+        self.page_pid.is_some() && self.isolation == Isolation::Required
     }
     /// Terminate and reap an instance. The last committed checkpoint is retained
     /// for explicit recovery; no live DOM is accessed during termination.
@@ -184,9 +214,9 @@ impl RunnerController {
         Ok(true)
     }
     fn stop(&mut self) {
+        self.page_pid = None;
         if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            self.isolation.stop(&mut child);
         }
     }
     fn receive(&mut self, remaining: Duration) -> Result<Response, RunnerError> {
@@ -217,16 +247,16 @@ impl RunnerController {
     // so the same deadline covers backpressure as well as the response wait.
     fn send_with_deadline(
         &mut self,
+        started: Instant,
         operation: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) -> Result<Duration, RunnerError> {
-        let started = Instant::now();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation))
                 .unwrap_or_else(|_| Err("runner IPC operation panicked".into()));
             let _ = tx.send(result);
         });
-        match rx.recv_timeout(self.timeout) {
+        match rx.recv_timeout(self.timeout.saturating_sub(started.elapsed())) {
             Ok(Ok(())) => Ok(self.timeout.saturating_sub(started.elapsed())),
             Ok(Err(e)) => {
                 self.stop();
@@ -364,7 +394,8 @@ impl RunnerController {
             .checkpoint
             .clone()
             .ok_or_else(|| error("no recovery checkpoint"))?;
-        let mut replacement = Self::spawn(&self.executable, self.timeout)?;
+        let mut replacement =
+            Self::spawn_with_isolation(&self.executable, self.timeout, self.isolation)?;
         replacement.ack(Request::Import(snapshot.clone()))?;
         if let Some([width, height]) = self.viewport {
             replacement.layout(width, height)?;
@@ -394,7 +425,8 @@ impl RunnerController {
                 .checkpoint
                 .clone()
                 .ok_or_else(|| error("no handoff snapshot"))?;
-            let mut candidate = Self::spawn(executable, self.timeout)?;
+            let mut candidate =
+                Self::spawn_with_isolation(executable, self.timeout, self.isolation)?;
             candidate.ack(Request::Import(snapshot.clone()))?;
             if let Some([width, height]) = self.viewport {
                 candidate.layout(width, height)?;

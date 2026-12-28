@@ -1,6 +1,6 @@
 //! Consolidation policy for inactive pages. Keep one independent recovery
 //! mapping per tab so a single failed pool cannot invalidate other tabs.
-use super::{PageUpdate, RunnerController};
+use super::{Isolation, PageUpdate, RunnerController};
 use crate::{
     MAX_BACKGROUND_PAGES, RunnerError, Usage, error,
     protocol::{PageBackup, Request},
@@ -23,6 +23,7 @@ struct Parked {
 pub struct BackgroundPool {
     executable: PathBuf,
     timeout: Duration,
+    isolation: Isolation,
     runner: Option<RunnerController>,
     tabs: BTreeMap<u64, Parked>,
 }
@@ -30,7 +31,16 @@ pub struct BackgroundPool {
 impl BackgroundPool {
     /// Select a trusted distribution for the pool. Spawn lazily on first use.
     pub fn new(executable: impl AsRef<Path>, timeout: Duration) -> Self {
+        Self::with_isolation(executable, timeout, Isolation::Trusted)
+    }
+    /// Keep every resident and promoted page under a single policy (#26).
+    pub fn with_isolation(
+        executable: impl AsRef<Path>,
+        timeout: Duration,
+        isolation: Isolation,
+    ) -> Self {
         Self {
+            isolation,
             executable: executable.as_ref().to_owned(),
             timeout,
             runner: None,
@@ -64,7 +74,11 @@ impl BackgroundPool {
             .as_mut()
             .is_some_and(|child| child.heartbeat().is_ok())
         {
-            let mut child = RunnerController::spawn(&self.executable, self.timeout)?;
+            let mut child = RunnerController::spawn_with_isolation(
+                &self.executable,
+                self.timeout,
+                self.isolation,
+            )?;
             for (&id, slot) in &self.tabs {
                 Self::store(&mut child, id, slot)?;
             }
@@ -78,6 +92,9 @@ impl BackgroundPool {
     /// Migrate a foreground tab. Only retire its process after the target
     /// has accepted the checkpoint. Errors preserve the source.
     pub fn park(&mut self, id: u64, source: &mut RunnerController) -> Result<(), RunnerError> {
+        if source.isolation != self.isolation {
+            return Err(error("background isolation mismatch"));
+        }
         if self.tabs.contains_key(&id) || self.tabs.len() >= MAX_BACKGROUND_PAGES {
             return Err(error("background tab already present or pool full"));
         }
@@ -128,7 +145,8 @@ impl BackgroundPool {
             self.tabs.remove(&id);
             return Ok((runner, update));
         }
-        let mut runner = RunnerController::spawn(&slot.executable, self.timeout)?;
+        let mut runner =
+            RunnerController::spawn_with_isolation(&slot.executable, self.timeout, self.isolation)?;
         if runner.engine() != slot.engine {
             return Err(error("foreground distribution changed"));
         }

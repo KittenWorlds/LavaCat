@@ -53,6 +53,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
+  # Independent native ABI check. The full x86_64 window tests run below.
+  linux-arm-probe:
+    name: Linux page isolation (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      LAVACAT_REQUIRE_LINUX_SANDBOX: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked --release -p lavacat-sandbox-linux -- --nocapture
+
   # ---------- 测试（三平台，每次必跑）----------
   test:
     name: Test (${{ matrix.os }})
@@ -95,6 +107,14 @@ jobs:
       - name: JsRunner native IPC process tests
         if: ${{ !cancelled() }}
         run: cargo test -p lavacat-jsrunner --features process-tests --test process
+      - name: Require Linux namespaces, seccomp and isolated process lifecycle
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        env:
+          LAVACAT_REQUIRE_LINUX_SANDBOX: "1"
+        run: |
+          cargo test --locked --release -p lavacat-sandbox-linux -- --nocapture
+          cargo test --locked -p lavacat-jsrunner --features process-tests --test process -- --include-ignored --test-threads=2
       - name: Check shared frame pixels in the window renderer
         shell: bash
         run: |
@@ -120,7 +140,7 @@ jobs:
             exit 1
           fi
 
-      - name: Verify font reuse, retry and eviction in the native window
+      - name: Verify Linux isolation, font reuse, retry and eviction in the native window
         if: runner.os == 'Linux'
         shell: bash
         timeout-minutes: 10

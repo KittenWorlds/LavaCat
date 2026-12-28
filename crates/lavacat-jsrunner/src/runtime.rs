@@ -20,6 +20,17 @@ pub type RealmFactory =
 /// supplies this function with its identity and a realm factory. The browser
 /// cannot change the engine of a running process.
 pub fn serve(engine: &str, factory: RealmFactory) -> Result<(), RunnerError> {
+    // Linux namespace entry must precede worker creation. This private
+    // argument comes from the controller, never from navigation data.
+    #[cfg(target_os = "linux")]
+    let isolated = {
+        use lavacat_sandbox_linux as sandbox;
+        let stage = std::env::args_os().nth(2);
+        if stage.as_deref() == Some(std::ffi::OsStr::new(sandbox::SUPERVISE)) {
+            return sandbox::supervise().map_err(|_| error("Linux sandbox unavailable"));
+        }
+        stage.as_deref() == Some(std::ffi::OsStr::new(sandbox::PAGE))
+    };
     let (server, name) = IpcOneShotServer::<Bootstrap>::new()
         .map_err(|e| error(format!("create bootstrap: {e}")))?;
     println!("{name}");
@@ -29,15 +40,51 @@ pub fn serve(engine: &str, factory: RealmFactory) -> Result<(), RunnerError> {
     let (_, bootstrap) = server
         .accept()
         .map_err(|e| error(format!("accept bootstrap: {e}")))?;
+    // Only trusted channel handles have crossed IPC. The controller waits
+    // for a live, verified Hello before sending any page content.
+    #[cfg(target_os = "linux")]
+    let extra = if isolated {
+        if lavacat_text::preload_system_fonts() == 0 {
+            return Err(error("no sandbox system fonts"));
+        }
+        Some(
+            lavacat_sandbox_linux::seal()
+                .map_err(|_| error("Linux sandbox verification failed"))?,
+        )
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "linux"))]
+    let extra: Option<String> = None;
+    let engine = engine.to_owned();
+    // Windows' default main-thread stack is too small for 512 DOM levels.
+    // Keep all !Send engine state on this single bounded worker (HTML §8).
+    std::thread::Builder::new()
+        .name("jsrunner-main".into())
+        .stack_size(32 * 1024 * 1024)
+        .spawn(move || run(bootstrap, engine, factory, extra.as_deref()))
+        .map_err(|_| error("page worker unavailable"))?
+        .join()
+        .map_err(|_| error("page worker failed"))?
+}
+
+fn run(
+    bootstrap: Bootstrap,
+    engine: String,
+    factory: RealmFactory,
+    extra: Option<&str>,
+) -> Result<(), RunnerError> {
     bootstrap
         .replies
         .send(Response::Hello {
             abi: ABI_VERSION,
-            engine: engine.into(),
+            engine,
             version: env!("CARGO_PKG_VERSION").into(),
             capabilities: crate::protocol::REQUIRED
                 .iter()
-                .map(|s| (*s).into())
+                .copied()
+                .chain(extra)
+                .map(String::from)
                 .collect(),
         })
         .map_err(error)?;

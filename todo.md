@@ -2,7 +2,7 @@
 
 更新：2026-12-19。跟踪 issue：[#31](https://github.com/KittenWorlds/LavaCat/issues/31)；
 阶段目标见 [`goal.md`](goal.md)。
-状态：规划已提交，实现未开始。
+状态：#26 的[网络代理](docs/decisions/2026-12-27-resource-broker.md)、[导航策略](docs/decisions/2026-12-27-unsandboxed-navigation.md)和[Linux 页面隔离](docs/decisions/2026-12-28-linux-page-isolation.md)已进入验证，勾选以验收结果为准。
 
 ## 0. 阶段准备
 

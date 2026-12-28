@@ -4,7 +4,7 @@
 //! return to the event loop.
 use crate::render::RenderThread;
 use lavacat_jsrunner::{
-    BackgroundPool, Distribution, Input, Mode, Navigation, PageUpdate, ResourceBroker,
+    BackgroundPool, Distribution, Input, Isolation, Mode, Navigation, PageUpdate, ResourceBroker,
     RunnerController, RunnerError, Usage, discover,
 };
 use lavacat_paint::Size;
@@ -58,6 +58,8 @@ pub struct Metrics {
     pub mode: Mode,
     /// Foreground process ID.
     pub pid: Option<u32>,
+    /// Foreground service passed browser-verified OS isolation checks (#26).
+    pub isolated: bool,
     /// Process shared by inactive tabs.
     pub background_pid: Option<u32>,
     /// Number of inactive tabs.
@@ -147,25 +149,45 @@ impl Worker {
         renderer: Arc<RenderThread>,
         notify: impl Fn(Notice) -> bool + Send + 'static,
     ) -> std::io::Result<Self> {
-        Self::spawn_with_broker(
+        Self::start(
             root,
             renderer,
             ResourceBroker::new().map_err(std::io::Error::other)?,
+            Isolation::Trusted,
             notify,
         )
     }
 
+    #[cfg(feature = "window")]
     pub(crate) fn spawn_with_broker(
         root: PathBuf,
         renderer: Arc<RenderThread>,
         resources: ResourceBroker,
         notify: impl Fn(Notice) -> bool + Send + 'static,
     ) -> std::io::Result<Self> {
+        // Network access remains closed by LocalAccess independently of
+        // OS support. An unavailable Linux sandbox never triggers retry in
+        // the trusted embedder mode.
+        let isolation = if cfg!(target_os = "linux") {
+            Isolation::Required
+        } else {
+            Isolation::Trusted
+        };
+        Self::start(root, renderer, resources, isolation, notify)
+    }
+
+    fn start(
+        root: PathBuf,
+        renderer: Arc<RenderThread>,
+        resources: ResourceBroker,
+        isolation: Isolation,
+        notify: impl Fn(Notice) -> bool + Send + 'static,
+    ) -> std::io::Result<Self> {
         let (tx, rx) = mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
             .name("lavacat-controller".into())
             .spawn(move || {
-                let mut session = Session::new(root, resources);
+                let mut session = Session::new(root, resources, isolation);
                 while let Ok((generation, action)) = rx.recv() {
                     let notice = session.run(generation, action, &renderer);
                     if !notify(notice) {
@@ -200,6 +222,7 @@ impl Drop for Worker {
 struct Session {
     root: PathBuf,
     resources: ResourceBroker,
+    isolation: Isolation,
     active: Option<RunnerController>,
     pool: Option<BackgroundPool>,
     packages: Vec<Distribution>,
@@ -245,10 +268,11 @@ fn catalog(root: &Path, mode: Mode) -> Result<Vec<Distribution>, RunnerError> {
 }
 
 impl Session {
-    fn new(root: PathBuf, resources: ResourceBroker) -> Self {
+    fn new(root: PathBuf, resources: ResourceBroker, isolation: Isolation) -> Self {
         Self {
             root,
             resources,
+            isolation,
             active: None,
             pool: None,
             packages: vec![],
@@ -273,7 +297,7 @@ impl Session {
             .iter()
             .find(|entry| Some(entry.engine()) == self.chosen.as_deref())
             .unwrap_or(&self.packages[0]);
-        let mut runner = package.start(LOAD_DEADLINE)?;
+        let mut runner = package.start_with_isolation(LOAD_DEADLINE, self.isolation)?;
         let output = runner.open_page_with_broker(nav, &self.resources)?;
         runner.set_timeout(DEADLINE)?;
         Ok((runner, output))
@@ -322,7 +346,6 @@ impl Session {
             }
         }
         if let Some(runner) = &mut self.active {
-            m.pid = runner.process_id();
             m.engine = runner.engine().to_owned();
             m.version = runner.version().to_owned();
             m.checkpoint_bytes = runner.checkpoint_bytes();
@@ -331,8 +354,11 @@ impl Session {
             {
                 m.usage = usage;
             }
+            m.pid = runner.process_id();
+            m.isolated = runner.is_isolated();
         }
         if self.active.is_none() {
+            m.isolated = false;
             m.pid = None;
             m.usage = Usage::default();
             m.checkpoint_bytes = 0;
@@ -478,7 +504,11 @@ impl Session {
         };
         if !close && let Some(source) = &mut self.active {
             let pool = self.pool.get_or_insert_with(|| {
-                BackgroundPool::new(self.packages[0].executable(), DEADLINE)
+                BackgroundPool::with_isolation(
+                    self.packages[0].executable(),
+                    DEADLINE,
+                    self.isolation,
+                )
             });
             if let Err(err) = pool.park(from, source) {
                 if !creating {

@@ -132,6 +132,9 @@ impl Harness {
     fn until(&mut self, condition: impl Fn(&BrowserApp) -> bool) {
         let stop = Instant::now() + Duration::from_secs(30);
         loop {
+            if self.app.metrics.pid.is_some() {
+                assert_eq!(self.app.metrics.isolated, cfg!(target_os = "linux"));
+            }
             if condition(&self.app) {
                 return;
             }
@@ -289,7 +292,7 @@ fn native_playback_and_realm_replacement_preserve_browser_owned_pictures() {
 }
 
 #[test]
-fn unsandboxed_navigation_stops_before_fetch_and_displays_a_trusted_notice() {
+fn restricted_navigation_stops_before_fetch_and_displays_a_trusted_notice() {
     let mut app = app();
     let target = "https://public.invalid/never-request-this";
     app.navigate(target);
@@ -299,7 +302,7 @@ fn unsandboxed_navigation_stops_before_fetch_and_displays_a_trusted_notice() {
     assert_eq!(app.tab.history.current(), target);
     assert_eq!(page.base_url, "about:blank");
     assert!(!page.secure);
-    assert!(page.html.contains("沙箱未启用"));
+    assert!(page.html.contains("网络访问受限"));
     assert!(!page.html.contains(target));
     assert!(!page.html.contains("<script"));
 }

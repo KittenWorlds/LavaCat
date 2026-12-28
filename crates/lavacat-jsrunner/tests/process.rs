@@ -1,12 +1,98 @@
 #![cfg(feature = "process-tests")]
-use lavacat_jsrunner::RunnerController;
+use lavacat_jsrunner::{Isolation, RunnerController};
 use std::time::Duration;
 fn executable() -> &'static str {
     env!("CARGO_BIN_EXE_lavacat-jsrunner-quickjs")
 }
-fn controller() -> RunnerController {
-    RunnerController::spawn(executable(), Duration::from_secs(5)).unwrap()
+fn policy() -> Isolation {
+    if cfg!(target_os = "linux") && std::env::var_os("LAVACAT_REQUIRE_LINUX_SANDBOX").is_some() {
+        Isolation::Required
+    } else {
+        Isolation::Trusted
+    }
 }
+fn launch(path: &str, seconds: u64) -> RunnerController {
+    let runner =
+        RunnerController::spawn_with_isolation(path, Duration::from_secs(seconds), policy())
+            .unwrap();
+    assert_eq!(runner.is_isolated(), policy() == Isolation::Required);
+    runner
+}
+fn controller() -> RunnerController {
+    launch(executable(), 5)
+}
+
+#[test]
+fn an_abi_compatible_peer_claiming_isolation_is_insufficient() {
+    assert!(
+        RunnerController::spawn_with_isolation(
+            env!("CARGO_BIN_EXE_lavacat-jsrunner-stalled-peer"),
+            Duration::from_secs(5),
+            Isolation::Required
+        )
+        .is_err()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires Linux page isolation and system fonts, exercised by the strict CI gate"]
+fn linux_requires_a_live_confined_page_before_open() {
+    use std::path::Path;
+    for engine in [executable(), env!("CARGO_BIN_EXE_lavacat-jsrunner-boa")] {
+        let mut runner = RunnerController::spawn_with_isolation(
+            engine,
+            Duration::from_secs(10),
+            Isolation::Required,
+        )
+        .expect("required Linux page");
+        assert!(runner.is_isolated());
+        let pid = runner.process_id().unwrap();
+        let proc = format!("/proc/{pid}");
+        let status = std::fs::read_to_string(format!("{proc}/status")).unwrap();
+        assert!(
+            status
+                .lines()
+                .any(|s| s.starts_with("NSpid:") && s.split_whitespace().last() == Some("1"))
+        );
+        let page = runner.open_page(nav("<p id=m>before</p><script>document.getElementById('m').textContent='sandboxed'</script>")).unwrap();
+        assert!(text(&page.frame.unwrap()).contains("sandboxed"));
+        assert!(runner.usage().unwrap().asset_bytes > 0);
+        let mut unconfined = lavacat_jsrunner::BackgroundPool::new(engine, Duration::from_secs(10));
+        assert!(unconfined.park(1, &mut runner).is_err());
+        runner.heartbeat().unwrap();
+        runner.terminate();
+        assert!(!runner.is_isolated());
+        assert!(
+            !Path::new(&proc).exists(),
+            "supervisor left its child behind"
+        );
+        let restored = runner.recover_page().unwrap();
+        assert!(runner.is_isolated());
+        assert_ne!(runner.process_id(), Some(pid));
+        assert!(text(&restored.frame.unwrap()).contains("sandboxed"));
+        // Parley prunes stale cache entries after 128 layouts. Switching to
+        // a second family must still resolve real glyphs with no open(2).
+        runner
+            .create_context("<p>repeat</p>", "p{font-family:sans-serif}")
+            .unwrap();
+        for i in 0..132 {
+            runner.layout(400. + i as f32, 300.).unwrap();
+        }
+        runner
+            .create_context("<p>日本語</p>", "p{font-family:serif}")
+            .unwrap();
+        let scene = runner
+            .layout(400., 300.)
+            .unwrap()
+            .scene_for_band(0., 300., |_| None);
+        assert!(scene.commands.iter().any(
+            |command| matches!(command, lavacat_paint::Command::DrawText{ glyphs,.. }
+            if glyphs.len() >= 3 && glyphs.iter().all(|g| g.id != 0))
+        ));
+    }
+}
+
 fn text(frame: &lavacat_jsrunner::LayoutFrame) -> String {
     frame
         .nodes()
@@ -104,7 +190,7 @@ fn suspension_script_errors_and_invalid_viewports_leave_channel_synchronized() {
 
 #[test]
 fn hung_script_hits_deadline_and_recovers_last_committed_dom() {
-    let mut runner = RunnerController::spawn(executable(), Duration::from_secs(2)).unwrap();
+    let mut runner = launch(executable(), 2);
     runner.create_context("<p>safe checkpoint</p>", "").unwrap();
     assert!(runner.evaluate("while(true) {}").is_err());
     assert!(runner.process_id().is_none());
@@ -257,7 +343,7 @@ fn wheel(pixels: f32) -> Input {
 #[test]
 fn browser_runs_html_lifecycle_and_cancelable_input_in_each_distribution() {
     for path in [executable(), env!("CARGO_BIN_EXE_lavacat-jsrunner-boa")] {
-        let mut runner = RunnerController::spawn(path, Duration::from_secs(12)).unwrap();
+        let mut runner = launch(path, 12);
         let opened=runner.open_page(nav(r#"
         <title>Runner</title><link rel=icon href="logo.ico">
         <style>body {margin:0} a{display:block;width:200px;height:60px}</style>
@@ -532,7 +618,7 @@ fn browser_restores_scroll_selection_and_media_without_replaying_events() {
 
 #[test]
 fn browser_hang_recovers_from_the_previous_task_boundary() {
-    let mut runner = RunnerController::spawn(executable(), Duration::from_secs(2)).unwrap();
+    let mut runner = launch(executable(), 2);
     runner
         .open_page(nav(r#"
         <div id=out>first</div><script>
@@ -553,7 +639,7 @@ fn browser_hang_recovers_from_the_previous_task_boundary() {
 #[test]
 fn background_tabs_consolidate_in_separate_arenas_and_resume_independently() {
     use lavacat_jsrunner::BackgroundPool;
-    let mut pool = BackgroundPool::new(executable(), Duration::from_secs(10));
+    let mut pool = BackgroundPool::with_isolation(executable(), Duration::from_secs(10), policy());
     assert!(pool.is_empty());
     let mut first = controller();
     let opened=first.open_page(nav("<p id=m>first</p><script>var counter=0; document.addEventListener('keydown',()=>document.getElementById('m').textContent='a'+(++counter))</script>")).unwrap();
@@ -599,7 +685,7 @@ fn background_tabs_consolidate_in_separate_arenas_and_resume_independently() {
 #[test]
 fn pool_rebuilds_after_memory_pressure_and_rejects_overflow_without_losing_a_tab() {
     use lavacat_jsrunner::{BackgroundPool, MAX_BACKGROUND_PAGES};
-    let mut pool = BackgroundPool::new(executable(), Duration::from_secs(10));
+    let mut pool = BackgroundPool::with_isolation(executable(), Duration::from_secs(10), policy());
     for id in 0..MAX_BACKGROUND_PAGES as u64 {
         let mut page = controller();
         page.open_page(nav(&format!("<p>tab{id}</p>"))).unwrap();
@@ -620,7 +706,11 @@ fn pool_rebuilds_after_memory_pressure_and_rejects_overflow_without_losing_a_tab
     pool.release();
     let (_, update) = pool.promote(1).unwrap();
     assert!(text(&update.frame.unwrap()).contains("tab1"));
-    let mut unavailable = BackgroundPool::new("not-a-real-lavacat-runner", Duration::from_secs(2));
+    let mut unavailable = BackgroundPool::with_isolation(
+        "not-a-real-lavacat-runner",
+        Duration::from_secs(2),
+        policy(),
+    );
     assert!(unavailable.park(12, &mut extra).is_err());
     assert!(extra.turn(vec![]).is_ok());
 }
@@ -652,8 +742,9 @@ fn installed_packages_check_digest_identity_version_and_capabilities() {
     assert_eq!(package.engine(), "quickjs-ng");
     assert_eq!(package.mode(), Mode::Interactive);
     assert_eq!(package.version(), env!("CARGO_PKG_VERSION"));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("linux-isolated"));
     package
-        .start(Duration::from_secs(10))
+        .start_with_isolation(Duration::from_secs(10), policy())
         .unwrap()
         .heartbeat()
         .unwrap();
@@ -721,7 +812,7 @@ fn browser_issues_anonymous_typed_resources_only_during_open() {
     let broker = ResourceBroker::with_fetcher(transport.clone()).unwrap();
     for engine in [executable(), env!("CARGO_BIN_EXE_lavacat-jsrunner-boa")] {
         transport.0.lock().unwrap().clear();
-        let mut runner = RunnerController::spawn(engine, Duration::from_secs(10)).unwrap();
+        let mut runner = launch(engine, 10);
         let navigation = nav(r#"
             <link rel="stylesheet" href="app.css">
             <p id="out">before</p>
@@ -802,7 +893,7 @@ fn only_registered_fonts_survive_navigation_within_one_document_origin() {
     .into_iter()
     .enumerate()
     {
-        let mut runner = RunnerController::spawn(engine, Duration::from_secs(10)).unwrap();
+        let mut runner = launch(engine, 10);
         let mut navigation = nav(html);
         navigation.base_url = page.to_owned();
         let opened = runner.open_page_with_broker(navigation, &broker).unwrap();

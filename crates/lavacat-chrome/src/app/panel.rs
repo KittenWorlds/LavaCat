@@ -32,6 +32,11 @@ impl BrowserApp {
                     pid(m.background_pid),
                     m.background_tabs
                 ),
+                if m.isolated {
+                    "OS sandbox    verified".into()
+                } else {
+                    "OS sandbox    unverified".into()
+                },
                 format!(
                     "{} nodes    {} KiB assets    {} KiB backup",
                     m.usage.dom_nodes,

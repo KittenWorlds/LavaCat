@@ -117,12 +117,23 @@ impl Distribution {
         }
     }
 
-    /// Start an instance and require exact agreement with the selected package.
+    /// Start the selected package for an embedder with trusted content.
     pub fn start(
         &self,
         timeout: std::time::Duration,
     ) -> Result<crate::RunnerController, RunnerError> {
-        let child = crate::RunnerController::spawn(&self.executable, timeout)?;
+        self.start_with_isolation(timeout, crate::Isolation::Trusted)
+    }
+
+    /// Verify both the selected package identity and the browser's runtime
+    /// isolation policy (#26). Static package metadata cannot relax either.
+    pub fn start_with_isolation(
+        &self,
+        timeout: std::time::Duration,
+        isolation: crate::Isolation,
+    ) -> Result<crate::RunnerController, RunnerError> {
+        let child =
+            crate::RunnerController::spawn_with_isolation(&self.executable, timeout, isolation)?;
         if child.engine() != self.engine || child.version() != self.version {
             return Err(error("selected distribution changed"));
         }

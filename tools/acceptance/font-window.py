@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Default navigation policy and K4-3 through K4-5 in a dedicated Xvfb."""
+"""Linux page isolation, navigation policy and K4-3 through K4-5 in Xvfb."""
 import json
 import os
 import subprocess
@@ -52,6 +52,75 @@ def stop(process):
             process.wait()
 
 
+def close_window(browser):
+    if browser.poll() is not None:
+        return
+    try:
+        xdo("key", "--clearmodifiers", "ctrl+w")
+        browser.wait(timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        stop(browser)
+        raise
+
+
+def children(pid):
+    result = subprocess.run(
+        ["pgrep", "-P", str(pid)], text=True, capture_output=True, timeout=3
+    )
+    if result.returncode not in (0, 1):
+        result.check_returncode()
+    return set(result.stdout.split())
+
+
+def status(pid):
+    lines = Path(f"/proc/{pid}/status").read_text().splitlines()
+    return dict(line.split(":", 1) for line in lines)
+
+
+def pages(browser):
+    # Limit discovery to the test window's own supervised descendants.
+    result = set()
+    for supervisor in children(browser.pid):
+        parent = status(supervisor)
+        for pid in children(supervisor):
+            page = status(pid)
+            names = page["NSpid"].split()
+            if (page["PPid"].strip() == supervisor and len(names) >= 2
+                    and names[0] == pid and names[-1] == "1"
+                    and int(page["NoNewPrivs"]) == 1 and int(page["Seccomp"]) == 2
+                    and int(page["Seccomp_filters"]) > int(parent["Seccomp_filters"])
+                    and int(page["CapEff"], 16) == 0):
+                result.add(pid)
+    return result
+
+
+def check_isolation(browser):
+    first = ready(lambda: pages(browser), browser, "verified page")
+    assert len(first) == 1
+    for key in ("F6", "F6"):
+        xdo("key", "--clearmodifiers", key)
+
+        def replaced(old=first):
+            current = pages(browser)
+            if len(current) == 1 and current.isdisjoint(old):
+                return current
+            return None
+
+        first = ready(replaced, browser, "verified engine replacement")
+        time.sleep(0.4)
+
+    def parked():
+        current = pages(browser)
+        return len(current) == 2 and current.isdisjoint(first)
+
+    xdo("key", "--clearmodifiers", "ctrl+t")
+    ready(parked, browser, "verified background page")
+    time.sleep(0.4)
+    xdo("key", "--clearmodifiers", "ctrl+w")
+    ready(lambda: len(pages(browser)) == 1, browser, "verified promoted page")
+    print("T2: verified Linux page, both engine switches, background and promotion", flush=True)
+
+
 def address(url):
     xdo("key", "--clearmodifiers", "ctrl+l")
     time.sleep(0.2)
@@ -65,7 +134,7 @@ def start(stack, executable, origin):
     if origin is not None:
         env["LAVACAT_ACCEPTANCE_ORIGIN"] = origin
     browser = subprocess.Popen([executable], cwd=ROOT, env=env)
-    stack.callback(stop, browser)
+    stack.callback(close_window, browser)
     window = ready(
         lambda: xdo("search", "--onlyvisible", "--name", "LavaCat"),
         browser, "window",
@@ -80,11 +149,12 @@ def check_closed(executable, origin=None):
         browser, window = start(stack, executable, origin)
         before = stats().get("/policy.html", 0)
         address(SITE + "/policy.html")
-        ready(lambda: "沙箱未启用" in xdo("getwindowname", window),
+        ready(lambda: "网络访问受限" in xdo("getwindowname", window),
               browser, "blocked navigation")
         time.sleep(0.8)
         if stats().get("/policy.html", 0) != before:
             raise AssertionError("closed browser contacted the test site")
+        ready(lambda: pages(browser), browser, "verified internal document")
         print("T6: navigation rejected before HTTP", flush=True)
 
 
@@ -158,6 +228,7 @@ def main():
         check_closed(executable)
         browser, window = start(stack, executable, SITE)
         check_local(browser, window)
+        check_isolation(browser)
         check(browser, window)
 
 

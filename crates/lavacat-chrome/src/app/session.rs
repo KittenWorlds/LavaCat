@@ -87,14 +87,14 @@ impl BrowserApp {
         // Never forward the blocked address, response bytes or a credential
         // origin. Keep the history entry so back/forward/reload stay useful.
         let mut page = blank(self.viewport());
-        page.html = "<!doctype html><title>沙箱未启用 - 已阻止加载</title>\
+        page.html = "<!doctype html><title>网络访问受限 - 已阻止加载</title>\
             <body style='font-family:sans-serif;margin:32px'>\
-            <h1>沙箱未启用</h1><p>已阻止加载此页面，未执行页面脚本。</p>\
+            <h1>网络访问受限</h1><p>已阻止加载此页面，未执行页面脚本。</p>\
             <p>请返回上一页。仅调试构建可指定本机验收源。</p></body>"
             .into();
         self.tab.base.clone_from(&page.base_url);
         if let Some(window) = &self.window {
-            window.set_title("沙箱未启用 - 已阻止加载 - LavaCat");
+            window.set_title("网络访问受限 - 已阻止加载 - LavaCat");
         }
         self.pending = Some(Action::Open(page));
         self.repaint();

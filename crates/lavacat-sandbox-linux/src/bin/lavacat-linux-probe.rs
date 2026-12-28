@@ -1,0 +1,45 @@
+//! Independent exercise of the same two stages used by the actual service.
+#![forbid(unsafe_code)]
+#[cfg(target_os = "linux")]
+fn main() {
+    use lavacat_sandbox_linux::{self as sandbox, Error};
+    let arg = std::env::args_os().nth(2);
+    if arg.as_deref() == Some(std::ffi::OsStr::new(sandbox::PAGE)) {
+        if sandbox::seal().is_err()
+            || std::thread::Builder::new()
+                .stack_size(32 * 1024 * 1024)
+                .spawn(|| {
+                    std::fs::File::open(".")
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+                })
+                .ok()
+                .and_then(|worker| worker.join().ok())
+                != Some(true)
+        {
+            std::process::exit(1);
+        }
+        println!("{}", sandbox::ENFORCED);
+    } else if arg.as_deref() != Some(std::ffi::OsStr::new(sandbox::SUPERVISE)) {
+        let mut supervisor = sandbox::command(&std::env::current_exe().expect("probe path"))
+            .stdout(std::process::Stdio::inherit())
+            .stderr(std::process::Stdio::inherit())
+            .spawn()
+            .expect("probe supervisor");
+        let _lease = supervisor.stdin.take();
+        if !supervisor.wait().is_ok_and(|s| s.success()) {
+            std::process::exit(2);
+        }
+    } else if let Err(e) = sandbox::supervise() {
+        if e == Error::Namespace {
+            eprintln!("kernel denied namespaces");
+        } else {
+            eprintln!("probe failed at {e:?}");
+        }
+        std::process::exit(2);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    std::process::exit(2);
+}

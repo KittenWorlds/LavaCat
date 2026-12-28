@@ -50,6 +50,20 @@ use std::sync::Mutex;
 #[cfg(feature = "shaping")]
 use parley::StyleProperty;
 
+#[cfg(all(feature = "font-resolution", target_os = "linux"))]
+mod preload;
+#[cfg(all(feature = "font-resolution", target_os = "linux"))]
+pub use preload::preload_system_fonts;
+
+#[cfg(feature = "font-resolution")]
+fn font_context() -> parley::FontContext {
+    #[cfg(target_os = "linux")]
+    if let Some(context) = preload::template() {
+        return context;
+    }
+    parley::FontContext::new()
+}
+
 /// 字体族与字号。
 #[cfg(feature = "shaping")]
 #[derive(Debug, Clone, PartialEq)]
@@ -412,7 +426,16 @@ pub struct FontResolver {
 }
 
 #[cfg(feature = "font-resolution")]
-#[derive(Default)]
+impl Default for ResolveState {
+    fn default() -> Self {
+        Self {
+            context: font_context(),
+            applied: 0,
+        }
+    }
+}
+
+#[cfg(feature = "font-resolution")]
 struct ResolveState {
     /// fontique 字体上下文（系统字体 + 已注入的注册 face）。
     context: parley::FontContext,
@@ -612,7 +635,7 @@ impl std::fmt::Debug for ParleyTextShaper {
 impl Default for ParleyTextShaper {
     fn default() -> Self {
         Self {
-            font_context: RefCell::new(parley::FontContext::new()),
+            font_context: RefCell::new(font_context()),
             layout_context: RefCell::new(parley::LayoutContext::new()),
             font_cache: RefCell::new(HashMap::new()),
             shaping_cache: RefCell::new(ShapingCache::default()),

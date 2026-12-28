@@ -198,13 +198,13 @@ struct BrowserApp {
     frame_dirty: bool,
 }
 
-// A standalone probe is not proof of confinement of a particular child.
-// Only an explicitly selected loopback fixture may run until that exists.
+// Keep the networking policy independent of a page's OS sandbox.
+// Only a directly selected loopback fixture may receive dev traffic.
 fn local_access() -> LocalAccess {
     #[cfg(all(debug_assertions, lavacat_dev_profile))]
     if let Some(setting) = std::env::var_os("LAVACAT_ACCEPTANCE_ORIGIN") {
         if let Some(access) = setting.to_str().and_then(|s| LocalAccess::only(s).ok()) {
-            eprintln!("LavaCat: local acceptance enabled without a page sandbox");
+            eprintln!("LavaCat: network limited to the local acceptance origin");
             return access;
         }
         eprintln!("LavaCat: invalid acceptance origin, network disabled");

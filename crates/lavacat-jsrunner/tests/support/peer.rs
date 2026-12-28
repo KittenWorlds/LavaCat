@@ -14,7 +14,15 @@ pub fn serve(abi: u32) {
             abi,
             engine: "test-peer".into(),
             version: env!("CARGO_PKG_VERSION").into(),
-            capabilities: protocol::REQUIRED.iter().map(|s| (*s).into()).collect(),
+            capabilities: protocol::REQUIRED
+                .iter()
+                .copied()
+                .map(String::from)
+                .chain(std::iter::once(format!(
+                    "linux-isolated-v1:{}",
+                    std::process::id()
+                )))
+                .collect(),
         })
         .unwrap();
     // Retain both endpoints but deliberately do not read the command channel.

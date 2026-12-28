@@ -1,0 +1,12 @@
+[package]
+name = "lavacat-sandbox-linux"
+version = "0.1.0"
+description = "Linux namespace, syscall and resource limits for LavaCat page services"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.189"

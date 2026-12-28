@@ -2,7 +2,7 @@
 //! Parse through the HTTP client's WHATWG URL implementation on *every* hop.
 use super::NetworkError;
 
-/// Single, explicit loopback origin for a host without a page sandbox.
+/// Single, explicit loopback origin independent of page sandbox support.
 /// The default permits no network access, including loopback. This is
 /// narrower than "potentially trustworthy" in Secure Contexts §3.1.
 #[derive(Clone, Copy, Debug, Default)]

@@ -12,7 +12,8 @@ node tools/acceptance/server.cjs          # 默认 http://127.0.0.1:8472
 PORT=9000 node tools/acceptance/server.cjs
 ```
 
-当前页面进程尚未启用 OS 沙箱。默认窗口会阻止所有网络导航。只使用自己控制的
+Linux 窗口要求[实际页面进程隔离](../../docs/decisions/2026-12-28-linux-page-isolation.md)。
+各平台默认阻止所有网络导航。只使用自己控制的
 回环服务，调试时在启动浏览器的终端指定唯一的验收源，需写出端口，末尾不加斜线。
 Windows PowerShell 可用 `$env:LAVACAT_ACCEPTANCE_ORIGIN = "http://127.0.0.1:8472"`。
 发行构建忽略此设置。
@@ -51,7 +52,7 @@ tools/acceptance/
 
 | 路由 | 判据 | 判定方式 |
 | --- | --- | --- |
-| [默认导航策略](http://127.0.0.1:8472/policy.html) | 默认显示“沙箱未启用”，服务器无页面请求。批准此回环源后显示“本机脚本已执行” | 查看 `/stats`，外链脚本请求 `/policy-redirect.js` 一次，指向另一主机名的 `/policy-blocked.js` 为零次。更换端口或主机名应重新拒绝 |
+| [默认导航策略](http://127.0.0.1:8472/policy.html) | 默认显示“网络访问受限”，服务器无页面请求。批准此回环源后显示“本机脚本已执行” | 查看 `/stats`，外链脚本请求 `/policy-redirect.js` 一次，指向另一主机名的 `/policy-blocked.js` 为零次。更换端口或主机名应重新拒绝 |
 | [页面进程](http://localhost:8472/jsrunner.html) | 定时器自动触发，向下键被取消，切换后计数和点击保留 | 先按 F12 查看前台 PID。点击计数加一，用 F6 切换引擎、F7 切换模式、F8 读入已安装的更新。Ctrl+T 新建、Ctrl+Tab 切换、Ctrl+W 关闭。仅结束面板标出的测试页面进程，观察 PID 更新、恢复数加一、相同计数和 `/stats` 没有新文档请求。 |
 | [媒体播放](http://localhost:8472/media.html) | 首次有声自动播放被拒绝；手动播放、暂停、跳转、结束时间与画面一致；损坏后可选新源 | 先按 [原生库指南](../../docs/media-native-dependencies.md) 构建解码服务，测 MP4、WebM、Ogg、非方形像素和 720p。检查 `/stats` 的 `media.206`，再测移除音频设备和切页。 |
 | [通行密钥](http://localhost:8472/webauthn.html) | 注册及登录成功，错误 RP 为 SecurityError，取消为 AbortError，无设备为 NotAllowedError | 用 localhost 打开。真机测试安全密钥或 Windows Hello，另测 Esc、点取消与导航。 |
@@ -83,6 +84,7 @@ tools/acceptance/
 | K3-2 | `/redir` | 落点 `/landing/dir/page.html`；相对图片按落点解析 | `/stats` 含 `/landing/dir/dot.png` |
 | K3-3 | `/redir` → 点相对链接 | 应到 `/landing/dir/sub.html` | `/stats` 记录该路径 |
 | K3-4 | `/cached` 导航两次 | 第二次不回服务器 | `/stats` 的 `/cached` 仍为 1 |
+| #26 | `/jsrunner.html` → F12 → F6 → Ctrl+T → Ctrl+W | Linux 每次显示 OS sandbox verified，PID 随切换更新，计数保持 | 用 `/proc/PID/status` 核对 NSpid 末项 1、NoNewPrivs 1、Seccomp 2、相对父进程新增过滤器、CapEff 0。其他平台只记录 unverified |
 | #26 | `/broker.html` → F6 切换引擎 | 保留绿色的“外部脚本已执行”、等宽文字和色块 | `/stats` 中 `/broker.css`、`/broker.js`、`/core/dot.png`、`/font/space-mono.ttf` 各增加一次，切换时不再请求 |
 | #26 | `/budget.html` → 超限文档 | 子资源失败仅跳过该项，页面内脚本仍可用。超限文档显示“响应体超出预算” | `/stats` 中 `/budget/large.css`、`/budget/large.js`、`/budget/large.html` 各一次 |
 | K4-1 | `/font` | 两行字形明显不同 | 截图目测 |
@@ -133,12 +135,14 @@ URL + 会话缓存查询，未命中起后台抓取线程，就绪后经 `Favico
 历史轮次页面（`/legacy/...`）的判据写在各页面末尾或对应轮次文档
 （`docs/plans/`）中；这些页面在当年验收通过后原样迁入，改动需同步更新本文档。
 
-## Linux 窗口字体回归（K4-3 至 K4-5）
+## Linux 窗口隔离与字体回归（#26、K4-3 至 K4-5）
 
-安装 Xvfb、xauth、xdotool、Mesa Vulkan 软件驱动和中文字体，
+安装 Xvfb、xauth、xdotool、procps、Mesa Vulkan 软件驱动和中文字体，
 按上面的命令分别构建两套 JsRunner，然后在仓库根目录运行以下命令。
 脚本自行启动仅监听回环地址的验收站（默认端口 18473，可用 PORT 覆盖），
-通过窗口地址栏导航，用 F5 刷新，检查请求次数并清理进程。
+通过窗口地址栏导航，核对未授权和跨源跳转的请求次数。脚本检查实际页面的
+进程状态、两次 F6 切换、后台合并及提升，再用 F5 验证字体复用与重试。
+发布包可追加 `--release`，只测明确指定回环源后仍然零请求和内部页隔离。
 
 ```bash
 cargo build --locked -p lavacat-chrome --no-default-features --features window --bin lavacat

@@ -27,7 +27,7 @@ pub use runtime::{RealmFactory, serve};
 mod snapshot;
 
 #[cfg(feature = "controller")]
-pub use controller::{BackgroundPool, PageUpdate, ResourceBroker, RunnerController};
+pub use controller::{BackgroundPool, Isolation, PageUpdate, ResourceBroker, RunnerController};
 pub use snapshot::{LayoutFrame, LayoutNodeView};
 
 #[cfg(any(feature = "controller", feature = "service"))]
@@ -60,7 +60,7 @@ fn error(value: impl std::fmt::Display) -> RunnerError {
 }
 
 /// Run the QuickJS distribution's private IPC service. DOM and JS stay together
-/// on this thread (WHATWG HTML §8.1.4). Stdout is reserved for bootstrap only.
+/// on one worker (WHATWG HTML §8.1.4). Stdout is reserved for bootstrap only.
 #[cfg(feature = "quickjs")]
 pub fn run_quickjs_service() -> Result<(), RunnerError> {
     serve("quickjs-ng", quickjs)
