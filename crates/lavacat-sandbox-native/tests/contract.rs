@@ -7,6 +7,7 @@ fn all_os_checks_and_a_clean_exit_are_required() {
         app_container: true,
         job_assigned: true,
         job_limits_verified: true,
+        terminated_handle_count: 257,
         socket_denied: true,
         loopback_restricted: true,
         network_timeouts: 2,
@@ -16,6 +17,14 @@ fn all_os_checks_and_a_clean_exit_are_required() {
     };
     assert!(report.enforced());
     for missing in [
+        ProbeReport {
+            terminated_handle_count: 0,
+            ..report
+        },
+        ProbeReport {
+            terminated_handle_count: 256,
+            ..report
+        },
         ProbeReport {
             app_container: false,
             ..report

@@ -12,7 +12,7 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{
         CloseHandle, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
-        SetHandleInformation, WAIT_OBJECT_0,
+        SetHandleInformation,
     },
     Security::{FreeSid, PSID, SECURITY_CAPABILITIES},
     System::{
@@ -25,12 +25,12 @@ use windows_sys::Win32::{
         Pipes::{CreatePipe, PeekNamedPipe},
         Threading::{
             CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS,
-            DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
+            DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
             InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
             PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
             PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
             PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-            UpdateProcThreadAttribute, WaitForSingleObject,
+            UpdateProcThreadAttribute,
         },
         WindowsProgramming::PROCESS_CREATION_CHILD_PROCESS_RESTRICTED,
     },
@@ -41,6 +41,7 @@ mod checks;
 mod loopback;
 mod profile;
 mod token;
+mod watch;
 pub(super) use acl::provision;
 pub(super) use checks::child_self_check;
 
@@ -48,7 +49,7 @@ const APP_CONTAINER_NAME: &str = "LavaCatPageProbe";
 const PROCESS_MEMORY_LIMIT: usize = 512 * 1024 * 1024;
 const ACTIVE_PROCESS_LIMIT: u32 = 1;
 const PROCESS_CPU_LIMIT_100NS: i64 = 60 * 10_000_000;
-const WAIT_MS: u32 = 10_000;
+const HANDLE_CONTROL: &str = "--handle-control";
 
 fn last_error(stage: &'static str) -> SandboxError {
     // SAFETY: 紧接失败的 Win32 调用读取线程本地 LastError。
@@ -291,24 +292,65 @@ pub fn probe_with(executable: &Path) -> Result<ProbeReport, SandboxError> {
     let controls = Controls::new().map_err(|e| {
         SandboxError::Win32At("controls", e.raw_os_error().unwrap_or_default() as u32)
     })?;
-    let mut cmdline = vec![b'"' as u16];
-    cmdline.extend(executable.as_os_str().encode_wide());
-    cmdline.extend(format!("\" {CHILD_ARG} \"").encode_utf16());
-    cmdline.extend(controls.file.path().as_os_str().encode_wide());
-    cmdline.extend(wide(OsStr::new(&format!("\" {}", controls.port))));
-    let exe_wide = wide(executable.as_os_str());
     let mut profile = profile::Profile::open()?;
-    let result = run(&profile.sid, &exe_wide, &mut cmdline, &controls);
+    let result = run(&profile.sid, &executable, &controls);
     profile.close()?;
     result
 }
 
-fn run(
+fn run(sid: &Sid, executable: &Path, controls: &Controls) -> Result<ProbeReport, SandboxError> {
+    let exe_wide = wide(executable.as_os_str());
+    let mut cmdline = vec![b'"' as u16];
+    cmdline.extend(executable.as_os_str().encode_wide());
+    cmdline.extend(format!("\" {CHILD_ARG} ").encode_utf16());
+    let mut control = cmdline.clone();
+    control.extend(wide(OsStr::new(HANDLE_CONTROL)));
+    let (watch::Outcome::HandleLimit(terminated_handle_count), _) =
+        launch(sid, &exe_wide, &mut control)?
+    else {
+        return Err(SandboxError::Protocol("handle_control"));
+    };
+
+    cmdline.push(b'"' as u16);
+    cmdline.extend(controls.file.path().as_os_str().encode_wide());
+    cmdline.extend(wide(OsStr::new(&format!("\" {}", controls.port))));
+    let (watch::Outcome::Exited(code), read) = launch(sid, &exe_wide, &mut cmdline)? else {
+        return Err(SandboxError::Protocol("child_handle_limit"));
+    };
+    let checks =
+        read_checks(&read).map_err(|_| SandboxError::Win32At("child_report_exit", code))?;
+    loopback::require_restricted(sid)?;
+    controls
+        .verify()
+        .map_err(|_| SandboxError::Protocol("control_connection"))?;
+    let (workspace_denied, child_process_denied, socket_denied) = checks.observations();
+    if !(workspace_denied && child_process_denied && socket_denied) {
+        return Err(SandboxError::ChildChecks(
+            checks.file,
+            checks.process,
+            checks.network,
+            checks.repeat,
+        ));
+    }
+    Ok(ProbeReport {
+        app_container: true,
+        job_assigned: true,
+        job_limits_verified: true,
+        terminated_handle_count,
+        workspace_denied,
+        child_process_denied,
+        socket_denied,
+        loopback_restricted: true,
+        network_timeouts: checks.timeouts(),
+        child_exit_code: code,
+    })
+}
+
+fn launch(
     sid: &Sid,
     exe_wide: &[u16],
     cmdline: &mut [u16],
-    controls: &Controls,
-) -> Result<ProbeReport, SandboxError> {
+) -> Result<(watch::Outcome, Handle), SandboxError> {
     let capabilities = SECURITY_CAPABILITIES {
         AppContainerSid: sid.0,
         Capabilities: ptr::null_mut(),
@@ -387,44 +429,13 @@ fn run(
     // The private kill-on-close job cleans up even on a failed verification.
     job.verify(process.0)?;
     token::verify(process.0, sid)?;
+    if !matches!(watch::count(&process)?, 1..=crate::HANDLE_LIMIT) {
+        return Err(SandboxError::Protocol("initial_handles"));
+    }
     loopback::require_restricted(sid)?;
     // SAFETY: the only primary thread is suspended from creation.
     if unsafe { ResumeThread(thread.0) } != 1 {
         return Err(last_error("resume"));
     }
-    // SAFETY: the process handle stays open through wait and exit query.
-    if unsafe { WaitForSingleObject(process.0, WAIT_MS) } != WAIT_OBJECT_0 {
-        return Err(SandboxError::Protocol("child_timeout"));
-    }
-    let mut code = 0;
-    // SAFETY: code is writable and the process has terminated.
-    if unsafe { GetExitCodeProcess(process.0, &mut code) } == 0 {
-        return Err(last_error("exit_code"));
-    }
-    let checks =
-        read_checks(&read).map_err(|_| SandboxError::Win32At("child_report_exit", code))?;
-    loopback::require_restricted(sid)?;
-    controls
-        .verify()
-        .map_err(|_| SandboxError::Protocol("control_connection"))?;
-    let (workspace_denied, child_process_denied, socket_denied) = checks.observations();
-    if !(workspace_denied && child_process_denied && socket_denied) {
-        return Err(SandboxError::ChildChecks(
-            checks.file,
-            checks.process,
-            checks.network,
-            checks.repeat,
-        ));
-    }
-    Ok(ProbeReport {
-        app_container: true,
-        job_assigned: true,
-        job_limits_verified: true,
-        workspace_denied,
-        child_process_denied,
-        socket_denied,
-        loopback_restricted: true,
-        network_timeouts: checks.timeouts(),
-        child_exit_code: code,
-    })
+    Ok((watch::wait(&job, &process)?, read))
 }

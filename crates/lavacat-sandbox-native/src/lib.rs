@@ -9,6 +9,8 @@
 /// 探针子进程命令行标记（仅供本 crate 的探针可执行文件使用）。
 pub const CHILD_ARG: &str = "--sandbox-child";
 
+const HANDLE_LIMIT: u32 = 256;
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]
@@ -33,6 +35,8 @@ pub struct ProbeReport {
     pub child_process_denied: bool,
     /// Job object 回读的内存 / 进程数 / CPU 上限与设定一致。
     pub job_limits_verified: bool,
+    /// 专用对照进程因句柄超限被终止时，父进程直接观测到的句柄数。
+    pub terminated_handle_count: u32,
     /// 探针子进程退出码（0 表示子进程自检通过）。
     pub child_exit_code: u32,
 }
@@ -48,6 +52,7 @@ impl ProbeReport {
             && self.workspace_denied
             && self.child_process_denied
             && self.job_limits_verified
+            && self.terminated_handle_count > HANDLE_LIMIT
             && self.child_exit_code == 0
     }
 }

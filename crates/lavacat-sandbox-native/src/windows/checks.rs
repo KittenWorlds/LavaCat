@@ -1,12 +1,13 @@
 //! A disposable workspace file and a local-only listener are the controls.
 //! The helper sends a fixed protocol with OS codes, never paths or content.
-use super::{SandboxError, Sid, token};
+use super::{HANDLE_CONTROL, SandboxError, Sid, token};
+use crate::HANDLE_LIMIT;
 use std::{
     ffi::OsStr,
     fs::File,
     io::{self, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
-    os::windows::process::CommandExt,
+    os::windows::{io::AsHandle, process::CommandExt},
     path::Path,
     process::Command,
     time::Duration,
@@ -124,6 +125,18 @@ fn error_code<T>(result: io::Result<T>) -> u32 {
     }
 }
 
+// A separate, bounded control process holds duplicates of its existing
+// report writer. It must be stopped by the parent long before this returns.
+fn handle_control() -> io::Result<()> {
+    let output = io::stdout();
+    let mut handles = Vec::new();
+    for _ in 0..=HANDLE_LIMIT {
+        handles.push(output.as_handle().try_clone_to_owned()?);
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    Ok(())
+}
+
 fn check(file: &OsStr, port: u16) -> Option<Checks> {
     let sid = Sid::derive().ok()?;
     // SAFETY: GetCurrentProcess returns the process's borrowed pseudo-handle.
@@ -159,6 +172,14 @@ pub(crate) fn child_self_check() -> bool {
     let Some(file) = args.next() else {
         return false;
     };
+    if file == HANDLE_CONTROL && args.next().is_none() {
+        let Ok(sid) = Sid::derive() else { return false };
+        // SAFETY: the pseudo-handle refers only to the calling process.
+        if token::verify(unsafe { GetCurrentProcess() }, &sid).is_ok() {
+            let _ = handle_control();
+        }
+        return false;
+    }
     let Some(port) = args.next().and_then(|n| n.to_str()?.parse().ok()) else {
         return false;
     };

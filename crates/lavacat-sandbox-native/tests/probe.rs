@@ -44,6 +44,11 @@ fn enforces_app_container_and_job_limits() {
     sandbox::provision(&target).expect("provision only the temporary executable");
     let report = sandbox::probe_with(&target).expect("run the temporary probe");
     assert!(report.enforced(), "{report:?}");
+    assert!(report.terminated_handle_count > 256);
+    println!(
+        "AppContainer control reaped after observing {} handles (sampled limit 256)",
+        report.terminated_handle_count
+    );
     println!(
         "AppContainer SID, zero capabilities and Job limits verified, workspace and child creation denied, loopback non-exempt and unreachable ({} timeouts out of 2)",
         report.network_timeouts
@@ -84,6 +89,7 @@ fn cli_checks_the_installed_probe_without_provisioning_its_ancestors() {
             && out.contains("child_process_denied: true")
             && out.contains("socket_denied: true")
             && out.contains("loopback_restricted: true")
+            && out.contains("terminated_handle_count: ")
     );
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     dir.close().unwrap();

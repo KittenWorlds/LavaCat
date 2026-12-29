@@ -56,8 +56,26 @@ Windows 探针复用锁文件已有的 `windows-sys` 与 `tempfile 3.27.0`。
    连接同一端口并核对两端地址。仅当这些条件全部满足，且子进程两次均获
    Winsock 访问拒绝或两次连接均超时，才确认此回环端点不可达。报告单列
    超时次数。单次超时、结果不一致、目标拒绝连接或一般错误均不算通过。
-5. 等待上限 10 秒。父进程只读取有界单行报告，要求结果和退出状态一致。
+5. 每个子进程等待上限 10 秒。父进程只读取普通探针的有界单行报告，要求结果和退出状态一致。
    失败时只报告阶段和数值错误码，不回显路径、文件内容和环境。
+
+## 句柄数量监督
+
+[Job 限制](https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information)
+没有通用的进程句柄数配额。显式继承清单只管启动时传入的句柄。因此父进程通过
+[GetProcessHandleCount](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesshandlecount)
+读取自己启动的子进程，挂起阶段要求 1 至 256 个。恢复执行后每次等待最多
+50 ms，超时后重新采样，单调时钟限制总等待时长。活跃进程计数查询失败即拒绝。
+若数量超过 256，调用
+[TerminateJobObject](https://learn.microsoft.com/windows/win32/api/jobapi2/nf-jobapi2-terminatejobobject)
+终止本次私有 Job，最多再等待 2 秒，要求进程已发信号且退出码与父进程指定值相符。
+仍有异常时关闭 Job 的最后一个句柄。原生调用只借用此次创建的进程和 Job 句柄。
+
+每次探测先启动同一可执行文件的独立对照进程，使用同一套挂起核验和空能力令牌。
+对照进程只复制已有输出管道写端 257 次，最多持有 3 秒。父进程必须观察到超限并
+确认终止，自行退出不合格。普通探针使用另一个专属 Job，必须在限制内完成原有检查。
+报告只加上强制终止时读到的数量。256 是本探针的验收阈值，调度延迟和两次采样
+之间的短时增长仍可能超过它。此处只计内核对象句柄，未设置 USER/GDI 对象配额。
 
 ## 文件权限与验收
 
@@ -77,8 +95,7 @@ cargo test --locked --release -p lavacat-sandbox-native -- --nocapture
 
 ## 已知限制
 
-需要支持嵌套 Job、启动属性及子进程策略的 Windows 版本。探针验证了继承
-句柄列表的配置，尚未对进程使用中的全部句柄设置数量上限。
+需要支持嵌套 Job、启动属性及子进程策略的 Windows 版本。
 实际页面的 IPC、资源映射 ACL、字体及 GPU 路径不在此探针内。
 本机回环探测只覆盖这个连接，不能单独证明所有网络路径均受限制。
 

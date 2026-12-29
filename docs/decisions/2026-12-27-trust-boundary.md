@@ -67,8 +67,9 @@ T0 在启动 T1 前先探测平台沙箱后端。探测失败时 T0 **拒绝加�
 
 ### D2 — 沙箱后端与放置位置
 
-- **Windows**：AppContainer（capability SID / 显式允许列表）+ Job object
-  限制进程数、提交内存、CPU 时间与句柄数。
+- **Windows** 使用 AppContainer 和 Job object 限制进程数、提交内存和 CPU 时间。
+  [独立探针](2026-12-27-sandbox-platform.md)由父进程采样句柄数并终止超限 Job。
+  采样有时间窗口，实际页面启动与资源映射权限仍需单独验收。
 - **Linux**：seccomp-bpf 允许列表 + user / mount / pid / net namespace；
   net namespace 无出口（网络全部走 broker 的 IPC）。
 

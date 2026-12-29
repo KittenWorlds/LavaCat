@@ -1,6 +1,6 @@
 [package]
 name = "lavacat-sandbox-native"
-version = "0.1.6"
+version = "0.1.7"
 description = "OS-level sandbox primitives and enforcement probe for page processes"
 edition.workspace = true
 license.workspace = true
