@@ -355,6 +355,9 @@ fn register_all<'js>(
                 move |ctx: Ctx<'js>, scope: i64, selector: String| -> JsResult<Option<i64>> {
                     match REGISTRY.query_selector(&gate, node_id(scope), &selector) {
                         Ok(found) => Ok(found.map(|id| id.index() as i64)),
+                        Err(JsrtError::Binding(lavacat_dom::BindingError::InvalidArgument)) => {
+                            Err(Exception::throw_syntax(&ctx, "invalid selector"))
+                        }
                         Err(error) => Err(throw(&ctx, &error)),
                     }
                 },

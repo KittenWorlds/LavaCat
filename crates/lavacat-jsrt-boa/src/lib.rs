@@ -314,7 +314,14 @@ fn binding(op: &str, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             return registry
                 .query_selector(gate, node(0)?, &string(1)?)
                 .map(optional_node)
-                .map_err(binding_error);
+                .map_err(|error| match error {
+                    JsrtError::Binding(lavacat_dom::BindingError::InvalidArgument) => {
+                        JsNativeError::syntax()
+                            .with_message("invalid selector")
+                            .into()
+                    }
+                    other => binding_error(other),
+                });
         }
         "get_computed_style" => {
             let properties = registry

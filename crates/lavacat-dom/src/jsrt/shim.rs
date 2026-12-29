@@ -77,6 +77,21 @@ function __dom_eval(src, name) {
   }
 }
 
+// DOM ParentNode.querySelector. Exceptions from DOMString conversion
+// belong to the caller, only a parser error becomes a DOMException.
+function __querySelector(scope, args) {
+  if (!args.length || typeof args[0] === "symbol") throw new TypeError("selector required");
+  const selector = String(args[0]);
+  let node;
+  try {
+    node = __dom_query_selector(scope, selector);
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new DOMException("Invalid selector", "SyntaxError");
+    throw error;
+  }
+  return node == null ? null : __wrap(node);
+}
+
 function __wrap(id) {
   if (__els.has(id)) return __els.get(id);
   var el = {
@@ -88,10 +103,7 @@ function __wrap(id) {
     addEventListener: function (type, fn, capture) { return __listen(id, type, fn, capture); },
     removeEventListener: function (type, fn, capture) { return __unlisten(id, type, fn, capture); },
     dispatchEvent: function (ev) { return __dispatch(id, ev); },
-    querySelector: function (sel) {
-      var r = __dom_query_selector(id, String(sel));
-      return r === null ? null : __wrap(r);
-    },
+    querySelector: function (sel) { return __querySelector(id, arguments); },
   };
   Object.defineProperty(el, "textContent", {
     get: function () { var v = __dom_text_content(id); return v === undefined ? null : v; },
@@ -153,10 +165,7 @@ var document = {
     for (var i = 0; i < arguments.length; i++) { __dom_write(String(arguments[i])); }
   },
   writeln: function (text) { __dom_write(String(text) + "\n"); },
-  querySelector: function (sel) {
-    var r = __dom_query_selector(0, String(sel));
-    return r === undefined ? null : __wrap(r);
-  },
+  querySelector: function (sel) { return __querySelector(0, arguments); },
   getComputedStyle: function (el) { return __dom_get_computed_style(el.__node); },
   addEventListener: function (type, fn, capture) { return __listen(0, type, fn, capture); },
   removeEventListener: function (type, fn, capture) { return __unlisten(0, type, fn, capture); },

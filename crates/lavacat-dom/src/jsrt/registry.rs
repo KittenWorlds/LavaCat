@@ -39,6 +39,11 @@ use crate::{Document, NodeId};
 /// 选择器，返回首个命中的元素。由 chrome 装配 css 选择器匹配，测试可注入桩。
 pub type QuerySelectorHook = Box<dyn Fn(&Document, NodeId, &str) -> Option<NodeId>>;
 
+/// DOM [scope-match](https://dom.spec.whatwg.org/#scope-match-a-selectors-string)
+/// 的首个命中。无效选择器返回 [`BindingError::InvalidArgument`]，与零命中区分。
+pub type FallibleQuerySelectorHook =
+    Box<dyn Fn(&Document, NodeId, &str) -> Result<Option<NodeId>, BindingError>>;
+
 /// getComputedStyle 注入钩子：返回元素的计算样式快照（属性名 → 值，序对顺序
 /// 即迭代序）。由 chrome 装配级联只读快照，测试可注入桩。
 pub type GetComputedStyleHook = Box<dyn Fn(&Document, NodeId) -> Vec<(String, String)>>;
@@ -483,7 +488,7 @@ impl DomRegistry {
     ///
     /// # Errors
     ///
-    /// 目标不存在 / 钩子未装配见 [`BindingError`]；借用冲突见
+    /// 选择器无效、目标不存在或钩子未装配见 [`BindingError`]；借用冲突见
     /// [`JsrtError::Reentrant`]。
     pub fn query_selector(
         &self,
@@ -502,7 +507,7 @@ impl DomRegistry {
             return Err(BindingError::HookUnavailable.into());
         };
         let doc = gate.document()?;
-        Ok(hook(&doc, scope, selector))
+        hook(&doc, scope, selector).map_err(Into::into)
     }
     /// `getComputedStyle`：经注入钩子取级联只读快照（属性序对）；元素校验后
     /// 调用，钩子未装配时报 [`BindingError::HookUnavailable`]。

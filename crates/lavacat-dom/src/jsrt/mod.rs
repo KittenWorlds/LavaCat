@@ -58,7 +58,9 @@ pub use host::{
     HostCompletion, HostError, HostOperation, HostRequest, HostRequestId, ScriptError,
     ScriptErrorKind, ScriptHost,
 };
-pub use registry::{BindingError, DomRegistry, GetComputedStyleHook, QuerySelectorHook};
+pub use registry::{
+    BindingError, DomRegistry, FallibleQuerySelectorHook, GetComputedStyleHook, QuerySelectorHook,
+};
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
@@ -181,7 +183,7 @@ pub(crate) struct RuntimeState {
     /// `set_timeout` / `set_interval` 据此计算新定时器的层级（HTML §8.1.4）。
     pub(crate) nesting: Option<u32>,
     /// querySelector 注入钩子（chrome T3 装配 / 测试注入）。
-    pub(crate) query_selector: Option<QuerySelectorHook>,
+    pub(crate) query_selector: Option<FallibleQuerySelectorHook>,
     /// getComputedStyle 注入钩子（chrome T3 装配 / 测试注入）。
     pub(crate) get_computed_style: Option<GetComputedStyleHook>,
 }
@@ -372,8 +374,15 @@ impl JsrtRuntime {
         result
     }
 
-    /// 注入 querySelector 钩子（测试注入点；chrome T3 装配 css 选择器匹配）。
+    /// 兼容已有只返回首个命中的 querySelector 钩子。
     pub fn set_query_selector_hook(&mut self, hook: QuerySelectorHook) {
+        self.set_fallible_query_selector_hook(Box::new(move |doc, scope, selector| {
+            Ok(hook(doc, scope, selector))
+        }));
+    }
+
+    /// 注入可区分语法错误与零命中的 DOM ParentNode.querySelector 钩子。
+    pub fn set_fallible_query_selector_hook(&mut self, hook: FallibleQuerySelectorHook) {
         self.state.borrow_mut().query_selector = Some(hook);
     }
 

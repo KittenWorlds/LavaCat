@@ -19,8 +19,7 @@
   {
     "path": "dom/nodes/ParentNode-querySelector-hyphen-prefix.html",
     "sha256": "57aff9b2ad97e9ed319da497cd35dc52cbd674cbeff29e14062dbae7bba27c36",
-    "expected": "PPAA",
-    "reason": "第 3、4 项的无效选择器未抛出 SyntaxError DOMException"
+    "expected": "PPPP"
   },
   {
     "path": "dom/events/Event-constructors.any.js",

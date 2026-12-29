@@ -82,6 +82,54 @@ fn event_constructor_and_phase_constants_are_shared_by_both_engines() {
 }
 
 #[test]
+fn selector_syntax_and_scope_are_shared_by_both_engines() {
+    for binary in [executable(), env!("CARGO_BIN_EXE_lavacat-jsrunner-boa")] {
+        let mut runner = launch(binary, 15);
+        runner
+            .create_context(
+                "<!doctype html><div id='a'><span><b></b></span><b id='hit'></b></div><em></em>",
+                "",
+            )
+            .unwrap();
+        runner
+            .evaluate(
+                r##"
+            const root = document.getElementById("a");
+            const empty = document.createElement("div");
+            function expectError(fn, type, name) {
+                try { fn(); } catch (e) {
+                    if (e instanceof type && e.name === name) return;
+                    throw e;
+                }
+                throw Error("expected " + name);
+            }
+            for (const node of [document, root, empty]) {
+                for (const invalid of ["", ".", "b, [", ".-123", "#-123"]) {
+                    expectError(() => node.querySelector(invalid), DOMException, "SyntaxError");
+                }
+                expectError(() => node.querySelector(), TypeError, "TypeError");
+                expectError(() => node.querySelector(Symbol()), TypeError, "TypeError");
+                if (node.querySelector(".absent") !== null) throw Error("no match");
+                const marker = new SyntaxError("original");
+                try { node.querySelector({ toString() { throw marker; } }); throw Error("lost exception"); }
+                catch (e) { if (e !== marker) throw e; }
+            }
+            if (root.querySelector(":scope > b") !== document.getElementById("hit") ||
+                root.querySelector("div") !== null || root.querySelector("em") !== null ||
+                document.querySelector(":scope") !== document.documentElement ||
+                root.querySelector("body b") !== root.querySelector("span > b"))
+                throw Error("incorrect scope or tree order");
+            const child = document.createElement("strong");
+            empty.appendChild(child);
+            if (empty.querySelector(":scope > strong") !== child) throw Error("detached scope");
+        "##,
+            )
+            .unwrap();
+        runner.heartbeat().unwrap();
+    }
+}
+
+#[test]
 fn an_abi_compatible_peer_claiming_isolation_is_insufficient() {
     assert!(
         RunnerController::spawn_with_isolation(

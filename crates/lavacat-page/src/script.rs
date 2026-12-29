@@ -28,8 +28,7 @@
 //! - 定时器只在事件间隙驱动（无独立 `ControlFlow::WaitUntil` 唤醒源）：
 //!   延迟定时器等到下一次输入 / 重绘间隙才可能到期。
 //! - getComputedStyle 快照语义：每次调用全文档重级联（O(n)，无增量），
-//!   序对列表只覆盖已建模属性面；`querySelector` 每元素重新解析选择器文本
-//!   （无解析缓存）。
+//!   序对列表只覆盖已建模属性面。
 //! - `document.write` 在解析器外的脚本执行中为 no-op（捕获槽未装入）；
 //!   解析中的 write 语义由 lavacat-html 的 scripted 驱动提供（T4）。
 
@@ -41,8 +40,7 @@ use std::rc::Rc;
 
 use lavacat_css::{ComputedStyle, Rgba, Stylesheet, html_ua_stylesheet};
 use lavacat_dom::{
-    Document, Event, GetComputedStyleHook, JsrtError, NodeId, NodeKind, PumpStatus,
-    QuerySelectorHook, ScriptError,
+    BindingError, Document, Event, GetComputedStyleHook, JsrtError, NodeId, PumpStatus, ScriptError,
 };
 #[cfg(feature = "script")]
 use lavacat_jsrt_rquickjs::Jsrt;
@@ -79,7 +77,11 @@ impl ScriptSession {
     /// Install CSSOM hooks on any engine's HTML §8 event loop. The caller
     /// must bind the runtime to the same document as the layout pipeline.
     pub fn with_runtime(mut jsrt: lavacat_dom::JsrtRuntime, stylesheets: &[Stylesheet]) -> Self {
-        jsrt.set_query_selector_hook(query_selector_hook());
+        jsrt.set_fallible_query_selector_hook(Box::new(|document, scope, selector| {
+            lavacat_css::scoped_matches(selector, document, scope)
+                .map(|mut nodes| nodes.next())
+                .map_err(|_| BindingError::InvalidArgument)
+        }));
         jsrt.set_get_computed_style_hook(get_computed_style_hook(stylesheets));
         Self { jsrt }
     }
@@ -276,26 +278,6 @@ pub fn install_scripts(
         on_error(usize::MAX, &error);
     }
     Ok(Some(session))
-}
-
-/// querySelector 注入钩子：`scope` 子树内先序首个命中（scope 自身不参与，
-/// DOM `element.querySelector` 语义）。选择器解析与匹配全权交给 lavacat-css
-///（每元素重新解析选择器文本——快照语义偏差，见模块文档）。
-fn query_selector_hook() -> QuerySelectorHook {
-    Box::new(|document: &Document, scope: NodeId, selector: &str| {
-        let mut stack = vec![scope];
-        while let Some(node) = stack.pop() {
-            let children: Vec<NodeId> = document.children(node).collect();
-            stack.extend(children.iter().rev());
-            if node != scope
-                && matches!(document.node(node), Some(NodeKind::Element(_)))
-                && lavacat_css::matches_selector(selector, document, node).unwrap_or(false)
-            {
-                return Some(node);
-            }
-        }
-        None
-    })
 }
 
 /// getComputedStyle 注入钩子：按当前树与作者样式表重级联一次，取目标元素的

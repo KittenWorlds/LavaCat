@@ -41,7 +41,7 @@ pub use parser::{
     StyleRule, Stylesheet, parse_inline_style,
 };
 #[cfg(feature = "selectors")]
-pub use selector::{SelectorError, matches_selector};
+pub use selector::{SelectorError, matches_selector, scoped_matches};
 #[cfg(feature = "ua-stylesheet")]
 pub use ua::html_ua_stylesheet;
 #[cfg(feature = "values")]

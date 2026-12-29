@@ -192,6 +192,15 @@ impl Document {
         }
     }
 
+    /// 按 DOM [树序](https://dom.spec.whatwg.org/#concept-tree-order) 迭代
+    /// `root` 的全部后代，不含 `root` 本身，不进入独立的模板内容片段。
+    pub fn descendants(&self, root: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        std::iter::successors(self.first_child(root), move |&id| {
+            self.first_child(id)
+                .or_else(|| self.next_in_tree_order(id, root))
+        })
+    }
+
     /// [insert](https://dom.spec.whatwg.org/#concept-node-insert)：把 `node` 插入
     /// `parent` 中 `child` 之前（`child` 为 `None` 时追加到末尾），不做前置校验。
     ///
@@ -610,15 +619,10 @@ impl Document {
 
     /// 按树序收集 `root` 的全部文本后代。
     fn collect_text_descendants(&self, root: NodeId, out: &mut Vec<NodeId>) {
-        let mut current = self.first_child(root);
-        while let Some(id) = current {
+        for id in self.descendants(root) {
             if matches!(self.node(id), Some(NodeKind::Text(_))) {
                 out.push(id);
             }
-            current = match self.first_child(id) {
-                Some(first) => Some(first),
-                None => self.next_in_tree_order(id, root),
-            };
         }
     }
 

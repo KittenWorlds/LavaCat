@@ -229,6 +229,29 @@ pub fn matches_selector(
     Ok(match_element_selectors(&parsed, document, element))
 }
 
+/// 按树序给出 `scope` 的匹配后代，供 DOM
+/// [scope-match](https://dom.spec.whatwg.org/#scope-match-a-selectors-string)
+/// 使用。每次查询只解析一次，`:scope` 指向查询元素或文档的根元素。
+/// 匹配保留完整祖先链，结果不含查询节点本身。
+///
+/// # Errors
+///
+/// 选择器文本无效时返回 [`SelectorError`]，即使查询节点没有子节点。
+pub fn scoped_matches<'a>(
+    selector_text: &str,
+    document: &'a Document,
+    scope: NodeId,
+) -> Result<impl Iterator<Item = NodeId> + use<'a>, SelectorError> {
+    let parsed = parse_selector_text(selector_text)?;
+    let anchor = matches!(document.node(scope), Some(NodeKind::Element(_)))
+        .then(|| DomElement::new(document, scope).opaque());
+    let mut caches = SelectorCaches::default();
+    Ok(document.descendants(scope).filter(move |&node| {
+        matches!(document.node(node), Some(NodeKind::Element(_)))
+            && match_in_scope(&parsed, document, node, anchor, &mut caches)
+    }))
+}
+
 /// 解析选择器文本。
 fn parse_selector_text(selector_text: &str) -> Result<Vec<LavaCatSelector>, SelectorError> {
     let mut parser = cssparser::Parser::new(selector_text);
@@ -241,16 +264,32 @@ pub(crate) fn match_element_selectors(
     document: &Document,
     element: NodeId,
 ) -> bool {
+    match_in_scope(
+        selectors,
+        document,
+        element,
+        None,
+        &mut SelectorCaches::default(),
+    )
+}
+
+fn match_in_scope(
+    selectors: &[LavaCatSelector],
+    document: &Document,
+    element: NodeId,
+    anchor: Option<OpaqueElement>,
+    caches: &mut SelectorCaches,
+) -> bool {
     let dom_element = DomElement::new(document, element);
-    let mut caches = SelectorCaches::default();
     let mut context = MatchingContext::new(
         MatchingMode::Normal,
         None,
-        &mut caches,
+        caches,
         to_matching_quirks_mode(document.quirks_mode()),
         NeedsSelectorFlags::No,
         MatchingForInvalidation::No,
     );
+    context.scope_element = anchor;
     selectors
         .iter()
         .any(|parsed| match_single_selector(&parsed.selector, 0, None, &dom_element, &mut context))
@@ -581,6 +620,22 @@ mod tests {
             matches_selector(selector, doc, id).is_err(),
             "{selector} should be rejected"
         );
+    }
+
+    #[test]
+    fn scope_checks_syntax_even_without_children_and_keeps_tree_order() {
+        let doc = build_document("<main><div><b>x</b></div><!-- gap --><p></p></main><i></i>");
+        let main = find_first_by_name(&doc, "main").unwrap();
+        let div = find_first_by_name(&doc, "div").unwrap();
+        let b = find_first_by_name(&doc, "b").unwrap();
+        let p = find_first_by_name(&doc, "p").unwrap();
+        assert!(scoped_matches("p, [", &doc, p).is_err());
+        assert_eq!(scoped_matches("*", &doc, p).unwrap().next(), None);
+        let query = |sel: &str| scoped_matches(sel, &doc, main).unwrap().collect::<Vec<_>>();
+        assert_eq!(query("i, main, p, div, b, p"), [div, b, p]);
+        assert_eq!(query(":scope > *"), [div, p]);
+        assert_eq!(query("main b"), [b]);
+        assert_eq!(query(":scope > :nth-child(2)"), [p]);
     }
 
     #[test]
