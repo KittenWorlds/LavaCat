@@ -35,7 +35,7 @@ Windows 探针复用锁文件已有的 `windows-sys` 与 `tempfile 3.27.0`。
    返回成功时持有清理权，在子进程退出、Job 和令牌句柄关闭后清理本次
    新建的配置。遇到现有配置时不调用删除。用
    [启动属性列表](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute)
-   同时设置空能力集、禁止创建子进程、专用 Job 和仅含空输入与报告写端的句柄列表。
+   同时设置空能力集、禁止创建子进程、专用 Job 和仅含只读映射与报告写端的句柄列表。
    传入专用 Unicode 环境块。`GetSystemWindowsDirectoryW` 提供
    `SystemRoot` 和 `windir`，`GetAppContainerFolderPath` 提供
    `LOCALAPPDATA` 和其下的临时目录 `TEMP`、`TMP`。不复制宿主环境。
@@ -58,6 +58,30 @@ Windows 探针复用锁文件已有的 `windows-sys` 与 `tempfile 3.27.0`。
    超时次数。单次超时、结果不一致、目标拒绝连接或一般错误均不算通过。
 5. 每个子进程等待上限 10 秒。父进程只读取普通探针的有界单行报告，要求结果和退出状态一致。
    失败时只报告阶段和数值错误码，不回显路径、文件内容和环境。
+
+## 资源与检查点的只读映射对照
+
+本探针在父进程用
+[CreateFileMappingW](https://learn.microsoft.com/windows/win32/api/memoryapi/nf-memoryapi-createfilemappingw)
+建立 4096 字节的匿名、分页文件支持的映射。以 `D:P` 创建受保护的空 DACL，
+用 [GetSecurityInfo](https://learn.microsoft.com/windows/win32/api/aclapi/nf-aclapi-getsecurityinfo)
+在同一句柄上回读。必须得到非空指针、有效 ACL 和零条访问控制项。
+空指针代表不限制访问，直接报错。没有命名对象、用户数据或磁盘文件，原始句柄不可继承。
+
+父进程先用原句柄在同一对象上建立并解除可写视图，再用
+[DuplicateHandle](https://learn.microsoft.com/windows/win32/api/handleapi/nf-handleapi-duplicatehandle)
+在自身进程内只复制 `FILE_MAP_READ`。原句柄在创建子进程前关闭。
+显式继承清单只允许该只读句柄和报告写端，分别占用探针的标准输入与标准输出。
+受限探针核对令牌后，用
+[MapViewOfFile](https://learn.microsoft.com/windows/win32/api/memoryapi/nf-memoryapi-mapviewoffile)
+在同一个句柄上验证读视图成功且写视图返回 `ERROR_ACCESS_DENIED`。
+两项检查均通过才允许发出 `probe-v5 ro`。旧协议、无效句柄、可写句柄和其他错误均不通过。
+Windows 测试覆盖原句柄、无效句柄和只读副本，再在真实 AppContainer 中检查继承结果。
+
+该对照只验证交给页面的输入映射权限，不涉及真实文档内容或页面向浏览器回传的帧。
+当前锁定的 `ipc-channel` 0.23.1 Windows 路径使用进程句柄复制和全权限映射。
+真实页面接入时需要浏览器独立控制句柄传递及回包校验，不能向页面开放浏览器的
+`PROCESS_DUP_HANDLE`。本探针不改变页面进程启动策略。
 
 ## 句柄数量监督
 

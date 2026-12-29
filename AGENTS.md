@@ -208,7 +208,7 @@ LavaCat/                                # 主仓库 (KittenWorlds/LavaCat)，wor
 
 | crate | feature | 对应模块 / 能力 | 在 default |
 | --- | --- | --- | --- |
-| lavacat-sandbox-native | `cfg(windows)` | `windows` 探针、`acl` 文件预配、`profile` 临时配置、`token` 身份核验、`checks` 工作区和回环测试、`watch` 句柄采样与终止核验 | Windows |
+| lavacat-sandbox-native | `cfg(windows)` | `windows` 探针、`acl` 文件预配、`profile` 临时配置、`token` 身份核验、`checks` 工作区和回环测试、`watch` 句柄采样与终止核验、`section` 只读映射与 DACL 核验 | Windows |
 | lavacat-dom | `node` | `node` 节点数据层 | ✅ |
 | | `tree` | `tree` 树变更算法（`Document`/`Children`） | ✅ |
 | | `event` | `event` 事件模型：`Event`/`EventTarget`/传播/数据面/`EventLoop`（隐含 `tree`） | ✅ |

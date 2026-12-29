@@ -1,11 +1,10 @@
 //! Windows AppContainer + Job object enforcement probe.
-//! Only the trusted probe gets a report pipe and an inert standard input.
+//! Pass a report pipe and a read-only anonymous section to the trusted probe.
 use super::{CHILD_ARG, ProbeReport, SandboxError};
 use checks::{Checks, Controls};
 use std::{
     ffi::{OsStr, c_void},
-    fs::File,
-    os::windows::{ffi::OsStrExt, io::AsRawHandle},
+    os::windows::ffi::OsStrExt,
     path::Path,
     ptr,
 };
@@ -40,6 +39,7 @@ mod acl;
 mod checks;
 mod loopback;
 mod profile;
+mod section;
 mod token;
 mod watch;
 pub(super) use acl::provision;
@@ -336,6 +336,8 @@ fn run(sid: &Sid, executable: &Path, controls: &Controls) -> Result<ProbeReport,
         app_container: true,
         job_assigned: true,
         job_limits_verified: true,
+        // Only a v5 report from the provisioned probe confirms both views.
+        read_only_section: true,
         terminated_handle_count,
         workspace_denied,
         child_process_denied,
@@ -358,12 +360,10 @@ fn launch(
         Reserved: 0,
     };
     let (read, write) = report_pipe()?;
-    let input = File::open("NUL").map_err(|e| {
-        SandboxError::Win32At("null_input", e.raw_os_error().unwrap_or_default() as u32)
-    })?;
-    let handles = [write.0, input.as_raw_handle()];
+    let input = section::reader()?;
+    let handles = [write.0, input.0];
     for h in handles {
-        // SAFETY: the report writer and NUL input are private handles owned above.
+        // SAFETY: the report writer and reduced section are private handles owned above.
         if unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
             return Err(last_error("inherit"));
         }
@@ -393,7 +393,7 @@ fn launch(
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     startup.StartupInfo.hStdOutput = write.0;
     startup.StartupInfo.hStdError = write.0;
-    startup.StartupInfo.hStdInput = input.as_raw_handle();
+    startup.StartupInfo.hStdInput = input.0;
     startup.lpAttributeList = attrs.as_ptr();
     let env = profile::environment(sid)?;
     // The probe uses only the explicit stdio handles. Do not start a hidden

@@ -1,13 +1,16 @@
 //! A disposable workspace file and a local-only listener are the controls.
 //! The helper sends a fixed protocol with OS codes, never paths or content.
-use super::{HANDLE_CONTROL, SandboxError, Sid, token};
+use super::{HANDLE_CONTROL, SandboxError, Sid, section, token};
 use crate::HANDLE_LIMIT;
 use std::{
     ffi::OsStr,
     fs::File,
     io::{self, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
-    os::windows::{io::AsHandle, process::CommandExt},
+    os::windows::{
+        io::{AsHandle, AsRawHandle},
+        process::CommandExt,
+    },
     path::Path,
     process::Command,
     time::Duration,
@@ -77,7 +80,7 @@ impl Checks {
             .strip_suffix('\n')
             .ok_or(invalid)?;
         let mut parts = line.split(' ');
-        if parts.next() != Some("probe-v4") {
+        if parts.next() != Some("probe-v5") || parts.next() != Some("ro") {
             return Err(invalid);
         }
         let mut number = || {
@@ -144,6 +147,8 @@ fn check(file: &OsStr, port: u16) -> Option<Checks> {
     if std::env::var_os("LAVACAT_PROBE_SENTINEL").is_some() {
         return None;
     }
+    // Only the trusted probe's dedicated stdin carries this inherited handle.
+    section::verify(io::stdin().as_raw_handle()).ok()?;
     let file = error_code(File::open(Path::new(file)));
     let spawn = Command::new(std::env::current_exe().ok()?)
         .arg("--grandchild")
@@ -197,7 +202,7 @@ pub(crate) fn child_self_check() -> bool {
     } = result;
     writeln!(
         io::stdout().lock(),
-        "probe-v4 {file} {process} {network} {repeat}"
+        "probe-v5 ro {file} {process} {network} {repeat}"
     )
     .is_ok()
         && result.observations() == (true, true, true)
@@ -211,7 +216,7 @@ mod tests {
     fn two_consistent_observations_are_required() {
         for (code, count) in [(10060, 2), (10013, 0)] {
             let report =
-                Checks::parse(format!("probe-v4 5 367 {code} {code}\n").as_bytes()).unwrap();
+                Checks::parse(format!("probe-v5 ro 5 367 {code} {code}\n").as_bytes()).unwrap();
             assert_eq!(report.observations(), (true, true, true));
             assert_eq!(report.timeouts(), count);
         }
@@ -221,25 +226,27 @@ mod tests {
             WSAETIMEDOUT as u32
         );
         for negative in [
-            "probe-v4 5 367 0 0\n",
-            "probe-v4 5 367 10060 0\n",
-            "probe-v4 5 367 10060 10013\n",
-            "probe-v4 5 367 10061 10061\n",
+            "probe-v5 ro 5 367 0 0\n",
+            "probe-v5 ro 5 367 10060 0\n",
+            "probe-v5 ro 5 367 10060 10013\n",
+            "probe-v5 ro 5 367 10061 10061\n",
         ] {
             assert!(!Checks::parse(negative.as_bytes()).unwrap().observations().2);
         }
         assert_eq!(
-            Checks::parse(b"probe-v4 2 0 10061 1\n")
+            Checks::parse(b"probe-v5 ro 2 0 10061 1\n")
                 .unwrap()
                 .observations(),
             (false, false, false)
         );
         for bad in [
             "",
-            "probe-v3 5 367 10060 0\n",
-            "probe-v4 5 367",
-            "probe-v4 5 5 10013 10013 extra\n",
-            "probe-v4 5 5 10013 10013\nprobe-v4 0 0 0 0\n",
+            "probe-v4 5 367 10060 10060\n",
+            "probe-v5 5 367 10060 10060\n",
+            "probe-v5 rw 5 367 10060 10060\n",
+            "probe-v5 ro 5 367",
+            "probe-v5 ro 5 5 10013 10013 extra\n",
+            "probe-v5 ro 5 5 10013 10013\nprobe-v5 ro 0 0 0 0\n",
         ] {
             assert!(Checks::parse(bad.as_bytes()).is_err());
         }

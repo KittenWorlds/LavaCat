@@ -25,12 +25,12 @@ use windows_sys::Win32::{
 };
 
 /// `LocalFree` 管理的 Win32 本地分配指针（安全描述符或 ACL）。
-struct LocalPtr(*mut c_void);
+pub(super) struct LocalPtr(pub(super) *mut c_void);
 
 impl Drop for LocalPtr {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            // SAFETY: 指针来自 GetSecurityInfo 的安全描述符或 SetEntriesInAclW 的 ACL。
+            // SAFETY: 指针来自 GetSecurityInfo、SDDL 转换或 SetEntriesInAclW，均要求 LocalFree。
             unsafe { LocalFree(self.0) };
         }
     }

@@ -35,6 +35,8 @@ pub struct ProbeReport {
     pub child_process_denied: bool,
     /// Job object 回读的内存 / 进程数 / CPU 上限与设定一致。
     pub job_limits_verified: bool,
+    /// 受限子进程可映射只读视图，写视图被 OS 明确拒绝。
+    pub read_only_section: bool,
     /// 专用对照进程因句柄超限被终止时，父进程直接观测到的句柄数。
     pub terminated_handle_count: u32,
     /// 探针子进程退出码（0 表示子进程自检通过）。
@@ -52,6 +54,7 @@ impl ProbeReport {
             && self.workspace_denied
             && self.child_process_denied
             && self.job_limits_verified
+            && self.read_only_section
             && self.terminated_handle_count > HANDLE_LIMIT
             && self.child_exit_code == 0
     }
