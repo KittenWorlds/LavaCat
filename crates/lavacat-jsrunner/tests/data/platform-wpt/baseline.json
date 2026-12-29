@@ -1,0 +1,57 @@
+[
+  {
+    "path": "dom/nodes/ParentNode-querySelector-argument-stringification.html",
+    "sha256": "d16576463d2a98acd779e7557fa1568a9ec094b5a896fe9faaad1907ce21eca1",
+    "expected": "PTP",
+    "reason": "第 2 项缺少 Element.querySelectorAll"
+  },
+  {
+    "path": "dom/nodes/ParentNode-querySelector-basic-has.html",
+    "sha256": "ff7be99a283664c53b447feeef7e08412b79cf38320803883ed8026b2ce31f0b",
+    "expected": "P"
+  },
+  {
+    "path": "dom/nodes/ParentNode-querySelector-case-insensitive.html",
+    "sha256": "dba508eb8c717cb39f8bba9da67237aca67ba0fa503b4cd3d0e6aa8777b07574",
+    "expected": "PT",
+    "reason": "第 2 项缺少 Document.querySelectorAll"
+  },
+  {
+    "path": "dom/nodes/ParentNode-querySelector-hyphen-prefix.html",
+    "sha256": "57aff9b2ad97e9ed319da497cd35dc52cbd674cbeff29e14062dbae7bba27c36",
+    "expected": "PPAA",
+    "reason": "第 3、4 项的无效选择器未抛出 SyntaxError DOMException"
+  },
+  {
+    "path": "dom/events/Event-constructors.any.js",
+    "sha256": "860c64f2813cc3e31547aeb49f0a56ec9dde1e1bdfe0a4be7d94155bfbc1028b",
+    "expected": "AAPAAAPPPPPPPR",
+    "reason": "第 1、2、6 项构造器未检查 new 和必需参数，第 4、5 项事件属性缺失，第 14 项缺少 CustomEvent"
+  },
+  {
+    "path": "dom/events/Event-dispatch-order-at-target.html",
+    "sha256": "d72bc5e562a1a77d3ff3d99b012deea151d6f0c5f9528297d7d8d39eb17b1321",
+    "expected": "A",
+    "reason": "监听器中的 Event.AT_TARGET 常量缺失"
+  },
+  {
+    "path": "css/selectors/first-child.html",
+    "sha256": "d88d7e93dfa2ef9d134730e5f77cee63a9bcb54b121fbfef8c63f70354f23eb5",
+    "expected": "PPPPP"
+  },
+  {
+    "path": "css/selectors/last-child.html",
+    "sha256": "5c4601d674df0b0b6ae2d9fcace76ec2cb685a31bdabb97fecc8e4c56db95706",
+    "expected": "PPPPP"
+  },
+  {
+    "path": "css/css-cascade/unset-val-001.html",
+    "sha256": "1cb5ccb8b117d17d7ab1cedc7b99e2f8fb8f481eb1786967a5676d28054fc44c",
+    "expected": "PP"
+  },
+  {
+    "path": "css/css-cascade/unset-val-002.html",
+    "sha256": "c2f9bdf85ef607658ec8bf4a71c573ae9a6f1ed192a9defae556db7d8912840e",
+    "expected": "P"
+  }
+]

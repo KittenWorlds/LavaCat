@@ -1,0 +1,260 @@
+//! Offline, pinned WPT inputs. See data/platform-wpt/README.md for the scope
+//! of each native assertion and the intentionally small synchronous harness.
+#![cfg(feature = "process-tests")]
+#![forbid(unsafe_code)]
+
+use lavacat_css::{DisplayValue, Rgba, Stylesheet, compute_document_styles, matches_selector};
+use lavacat_dom::{Document, NodeId, NodeKind};
+use lavacat_html::{StyleResource, collect_style_resources, parse_document};
+use lavacat_jsrunner::{Isolation, RunnerController};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::time::Duration;
+
+const FILES: &[&str] = &[
+    "dom/nodes/ParentNode-querySelector-argument-stringification.html",
+    "dom/nodes/ParentNode-querySelector-basic-has.html",
+    "dom/nodes/ParentNode-querySelector-case-insensitive.html",
+    "dom/nodes/ParentNode-querySelector-hyphen-prefix.html",
+    "dom/events/Event-constructors.any.js",
+    "dom/events/Event-dispatch-order-at-target.html",
+    "css/selectors/first-child.html",
+    "css/selectors/last-child.html",
+    "css/css-cascade/unset-val-001.html",
+    "css/css-cascade/unset-val-002.html",
+];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Baseline {
+    path: String,
+    sha256: String,
+    expected: String,
+    reason: Option<String>,
+}
+
+fn elements(document: &Document) -> impl Iterator<Item = NodeId> + '_ {
+    (0..document.node_count())
+        .map(NodeId::from_index)
+        .filter(|&id| matches!(document.node(id), Some(NodeKind::Element(_))))
+}
+
+fn find(document: &Document, attr: &str, value: &str) -> NodeId {
+    let mut ids = elements(document).filter(|&id| {
+        matches!(document.node(id), Some(NodeKind::Element(e))
+            if e.attributes.iter().any(|a| a.name == attr && a.value == value))
+    });
+    let result = ids.next().expect("missing WPT target");
+    assert!(ids.next().is_none(), "ambiguous WPT target");
+    result
+}
+
+fn script(document: &Document) -> String {
+    let mut sources = elements(document).filter_map(|id| {
+        let NodeKind::Element(e) = document.node(id)? else {
+            return None;
+        };
+        if e.name != "script" || e.attributes.iter().any(|a| a.name == "src") {
+            return None;
+        }
+        Some(
+            document
+                .children(id)
+                .filter_map(|child| match document.node(child) {
+                    Some(NodeKind::Text(s)) => Some(s.as_str()),
+                    _ => None,
+                })
+                .collect::<String>(),
+        )
+    });
+    let source = sources.next().expect("missing WPT script");
+    assert!(sources.next().is_none() && !source.trim().is_empty());
+    source
+}
+
+fn scripted(runner: &mut RunnerController, path: &str, source: &str) -> String {
+    let (html, code) = if path.ends_with(".any.js") {
+        ("<!doctype html><body>", source.to_owned())
+    } else {
+        (source, script(&parse_document(source, Default::default())))
+    };
+    runner.create_context(html, "").unwrap();
+    runner
+        .evaluate(include_str!("data/platform-wpt/harness.js"))
+        .unwrap();
+    runner.evaluate(&code).unwrap();
+    runner
+        .evaluate(
+            r#"
+        const report = document.createElement("p");
+        report.textContent = "LAVACAT_WPT_" + __wptResult;
+        document.body.appendChild(report);
+    "#,
+        )
+        .unwrap();
+    let layout = runner.layout(960., 720.).unwrap();
+    let mut results = layout
+        .nodes()
+        .filter_map(|n| n.text().strip_prefix("LAVACAT_WPT_").map(str::to_owned));
+    let result = results.next().expect("missing WPT results");
+    assert!(results.next().is_none() && !result.is_empty());
+    result
+}
+
+fn native(path: &str, source: &str) -> String {
+    let document = parse_document(source, Default::default());
+    let code = |pass| if pass { 'P' } else { 'A' };
+    if let Some(file) = path.strip_prefix("css/selectors/") {
+        let selector = match file {
+            "first-child.html" => ":first-child",
+            "last-child.html" => ":last-child",
+            _ => panic!("unexpected selector fixture"),
+        };
+        return (1..=5)
+            .map(|i| {
+                let target = find(&document, "id", &format!("target{i}"));
+                let NodeKind::Element(e) = document.node(target).unwrap() else {
+                    unreachable!()
+                };
+                let expected = !e
+                    .attributes
+                    .iter()
+                    .any(|a| a.name == "data-expected" && a.value == "false");
+                code(matches_selector(selector, &document, target).unwrap() == expected)
+            })
+            .collect();
+    }
+    let stylesheets = collect_style_resources(&document);
+    let [StyleResource::Inline { css }] = stylesheets.as_slice() else {
+        panic!("expected one inline sheet")
+    };
+    let sheet = Stylesheet::parse(css);
+    let styles = compute_document_styles(&document, &[&sheet], None);
+    match path {
+        "css/css-cascade/unset-val-001.html" => {
+            let inner = &styles[&find(&document, "class", "inner square")];
+            [
+                code(inner.color == Rgba::opaque(0, 128, 0)),
+                code(inner.background_color.a == 0),
+            ]
+            .into_iter()
+            .collect()
+        }
+        "css/css-cascade/unset-val-002.html" => {
+            let fail = &styles[&find(&document, "class", "square fail")];
+            code(fail.display == DisplayValue::Inline).to_string()
+        }
+        _ => panic!("unexpected cascade fixture"),
+    }
+}
+
+// No passing case can compensate for losing another. A new pass must also
+// update its baseline so the next run cannot silently lose it.
+fn compare(expected: &str, actual: &str) -> Result<(), &'static str> {
+    if expected.is_empty() || actual.len() != expected.len() {
+        return Err("case count changed");
+    }
+    if !expected.bytes().all(|b| b"PART".contains(&b)) {
+        return Err("invalid baseline");
+    }
+    if actual == expected {
+        return Ok(());
+    }
+    if expected
+        .bytes()
+        .zip(actual.bytes())
+        .any(|(old, new)| old == b'P' && new != b'P')
+    {
+        return Err("regression");
+    }
+    Err("stale baseline or changed failure")
+}
+
+#[test]
+fn rejects_lost_passes_missing_results_and_stale_failures() {
+    assert_eq!(compare("PA", "AP"), Err("regression"));
+    assert_eq!(compare("PTP", "PP"), Err("case count changed"));
+    assert_eq!(compare("T", "P"), Err("stale baseline or changed failure"));
+    assert!(compare("T", "R").is_err());
+    assert!(compare("?", "?").is_err());
+    assert!(compare("", "").is_err());
+    assert_eq!(compare("PAT", "PAT"), Ok(()));
+}
+
+#[test]
+fn platform_wpt() {
+    let baseline: Vec<Baseline> =
+        serde_json::from_str(include_str!("data/platform-wpt/baseline.json")).unwrap();
+    assert!(
+        baseline
+            .iter()
+            .map(|r| r.path.as_str())
+            .eq(FILES.iter().copied()),
+        "the pinned corpus must match the manifest exactly"
+    );
+    let policy = if cfg!(target_os = "linux") {
+        Isolation::Required
+    } else {
+        Isolation::Trusted
+    };
+    let mut engines = [
+        ("quickjs-ng", env!("CARGO_BIN_EXE_lavacat-jsrunner-quickjs")),
+        ("boa", env!("CARGO_BIN_EXE_lavacat-jsrunner-boa")),
+    ]
+    .map(|(name, binary)| {
+        let runner =
+            RunnerController::spawn_with_isolation(binary, Duration::from_secs(15), policy)
+                .unwrap();
+        assert_eq!(runner.engine(), name);
+        assert_eq!(runner.is_isolated(), cfg!(target_os = "linux"));
+        runner
+    });
+    let mut mismatches = vec![];
+    let mut passed = 0;
+    let mut total = 0;
+    for row in &baseline {
+        assert_eq!(
+            row.expected.bytes().any(|b| b != b'P'),
+            row.reason.as_ref().is_some_and(|r| !r.trim().is_empty()),
+            "unexplained or stale exception: {}",
+            row.path
+        );
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/platform-wpt")
+            .join(&row.path);
+        let source = std::fs::read_to_string(path).unwrap();
+        use std::fmt::Write;
+        let mut digest = String::with_capacity(64);
+        for byte in Sha256::digest(source.as_bytes()) {
+            write!(digest, "{byte:02x}").unwrap();
+        }
+        assert_eq!(digest, row.sha256, "fixture changed: {}", row.path);
+        let mut record = |engine: &str, actual: String| {
+            let count = actual.matches('P').count();
+            eprintln!("{engine} {} {count}/{} {actual}", row.path, actual.len());
+            total += actual.len();
+            passed += count;
+            if let Err(problem) = compare(&row.expected, &actual) {
+                mismatches.push(format!(
+                    "{} {engine} {problem}, expected {} found {actual}",
+                    row.path, row.expected
+                ));
+            }
+        };
+        if row.path.starts_with("dom/") {
+            for engine in &mut engines {
+                let result = scripted(engine, &row.path, &source);
+                record(engine.engine(), result);
+            }
+        } else {
+            record("native", native(&row.path, &source));
+        }
+        if let Some(reason) = &row.reason {
+            eprintln!("已知差异 {reason}");
+        }
+    }
+    eprintln!("总计 {passed}/{total} 通过");
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
+    assert_eq!(total, 63);
+    assert!(passed >= 41, "minimum pinned results");
+}

@@ -108,6 +108,8 @@ jobs:
       - name: JsRunner native IPC process tests
         if: ${{ !cancelled() }}
         run: cargo test -p lavacat-jsrunner --features process-tests --test process
+      - name: Pinned WPT for nodes, events, selectors and cascade
+        run: cargo test --locked -p lavacat-jsrunner --features process-tests --test platform_wpt -- --nocapture
       - name: Require Linux namespaces, seccomp and isolated process lifecycle
         if: runner.os == 'Linux'
         timeout-minutes: 10

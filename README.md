@@ -34,6 +34,9 @@ WPT tree-construction 比对：**1854/1959 通过**（scripted 档 1860/1959）�
 剩余 99 条已逐条入基线（88 条语料过时、11 条 html5ever 上游偏差），
 比对方式与基线见 [tree_construction.rs](crates/lavacat-html/tests/tree_construction.rs)。
 
+另有 [DOM、事件、选择器和级联的固定 WPT 子集](crates/lavacat-jsrunner/tests/data/platform-wpt/README.md)，
+通过两个独立引擎和 CSS 原生接口逐项检查退化。
+
 ## 架构
 
 一层一个 facade crate，外部依赖只允许出现在对应层内；对外能力先定 trait
