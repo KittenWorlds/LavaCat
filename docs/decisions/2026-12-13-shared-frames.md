@@ -21,6 +21,10 @@ has no OS seal and no claim of general process sandboxing.
 Each frame has a 16 MiB cap, 100,000 layout nodes and validated parent indices.
 The renderer reads the archive in place. CSS painting order, scroll coordinates,
 glyph indices, image references and clip transitions are checked before use.
+Optional vertical tile intervals on both canvas and page must have finite
+endpoints in ascending order. Equal endpoints and negative coordinates are
+valid. Absence keeps a command in every band. A reversed interval rejects
+the entire frame before its slot or assets are committed (#26 T8).
 Only visible commands are submitted to the rasterizer. The rasterizer's tile
 scratch space contains paint operations, never a rebuilt layout or DOM tree.
 

@@ -350,6 +350,48 @@ mod tests {
     }
 
     #[test]
+    fn tile_intervals_are_finite_and_ordered_before_credit_is_spent() {
+        for canvas in [false, true] {
+            let packet = |bounds| {
+                let mut snapshot = frame(1);
+                let list = if canvas {
+                    &mut snapshot.display.canvas
+                } else {
+                    &mut snapshot.display.page
+                };
+                list.push(Entry {
+                    bounds,
+                    op: Op::Fill([0., -5., 1., 1.], [0; 4]),
+                });
+                let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&snapshot).unwrap();
+                Published {
+                    slot: 0,
+                    memory: IpcSharedMemory::from_bytes(&bytes),
+                    assets: None,
+                }
+            };
+            let mut inbox = FrameInbox::default();
+            for bounds in [
+                [2., 1.],
+                [-1., -2.],
+                [f32::NAN, 0.],
+                [0., f32::INFINITY],
+                [f32::NEG_INFINITY, 0.],
+                [1., f32::NAN],
+            ] {
+                assert!(inbox.receive(packet(Some(bounds))).is_err(), "{bounds:?}");
+                assert!(inbox.take_releases().unwrap().is_empty());
+            }
+            let frame = inbox.receive(packet(Some([-5., -4.]))).unwrap();
+            drop(frame);
+            assert_eq!(inbox.take_releases().unwrap(), [(0, 1)]);
+            for bounds in [None, Some([0., 0.])] {
+                FrameInbox::default().receive(packet(bounds)).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn receipt_checks_the_ring_sequence_and_last_reader_independently() {
         let mut inbox = FrameInbox::default();
         for bad in [publication(3, 1), publication(1, 1), publication(0, 0)] {

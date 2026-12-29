@@ -185,8 +185,10 @@ impl ArchivedDisplayList {
         for list in [&self.canvas, &self.page] {
             let mut depth = 0usize;
             for entry in list.iter() {
-                if let Some(bounds) = entry.bounds.as_ref()
-                    && bounds.iter().any(|x| !x.to_native().is_finite())
+                if let Some([low, high]) = entry.bounds.as_ref()
+                    && (!low.to_native().is_finite()
+                        || !high.to_native().is_finite()
+                        || low.to_native() > high.to_native())
                 {
                     return Err(error("invalid tile bounds"));
                 }
