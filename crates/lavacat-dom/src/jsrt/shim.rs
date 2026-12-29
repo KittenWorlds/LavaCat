@@ -6,12 +6,10 @@
 //! - 元素是普通对象包装（按 nodeId 缓存同一包装）；同一节点的两个包装经
 //!   `__wrap` 恒等，但 `===` 比较的是包装对象——同一节点重复取包装返回同一
 //!   对象，行为与 DOM 一致。
-//! - 事件对象是门面（type/bubbles/cancelable/eventPhase/defaultPrevented/
-//!   target/currentTarget + 三个干预方法，T4 补面）；`new Event(type, init)`
-//!   构造器检查 new、类型转换与初始化字典，四个阶段常量由接口和原型提供。
-//!   init 只读 bubbles/cancelable；无 trusted、无
-//!   EventTarget 基类构造器、事件无 composed/path 语义。
-//!   `dispatchEvent` 接受字符串类型、`new Event` 门面或 `{ type, ... }` 对象。
+//! - Event / CustomEvent 在脚本侧保留合成事件和 detail 的身份，宿主输入仍按
+//!   监听器分别包装（timeStamp 在包装时生成）。isTrusted 暂统一为 false，
+//!   用户激活只认宿主的输入入口。无 EventTarget 基类、shadow DOM 或 composedPath。
+//!   dispatchEvent 兼容字符串和 { type, ... }。无效重入抛出 InvalidStateError。
 //! - 无 `createTextNode` / `createDocumentFragment` / `importNode`；
 //!   文本内容由 `textContent` 写入。
 //! - `document.write` / `writeln`：内容转发给宿主装入的捕获槽
@@ -25,7 +23,8 @@
 
 /// DOM 形状 shim（间接 eval 注入，函数挂到全局）。
 /// Shared DOM §2 and HTML §8 bindings installed above engine-native hooks.
-pub const DOM_BINDINGS: &str = r#"
+pub const DOM_BINDINGS: &str = concat!(
+    r#"
 var __fns = [];
 var __els = new Map();
 
@@ -34,35 +33,6 @@ function __msg(e) {
   return String(e);
 }
 function __store(fn) { __fns.push(fn); return __fns.length - 1; }
-
-function __make_event(type, bubbles, cancelable, flags, prototype = __Event.prototype) {
-  flags = flags || { prevented: false };
-  return {
-    __proto__: prototype,
-    type: type,
-    bubbles: bubbles,
-    cancelable: cancelable,
-    eventPhase: 0,
-    get defaultPrevented() { return flags.prevented; },
-    target: null,
-    currentTarget: null,
-    stopPropagation: function () { flags.stopped = true; },
-    stopImmediatePropagation: function () { flags.stopped = true; flags.immediate = true; },
-    preventDefault: function () { if (cancelable) { flags.prevented = true; } },
-  };
-}
-
-function __invoke_listener(idx, phase, type, bubbles, cancelable, targetId, currentTargetId, fields, prevented) {
-  var flags = { stopped: false, immediate: false, prevented: prevented, error: null };
-  var ev = __make_event(type, bubbles, cancelable, flags);
-  if (fields) Object.assign(ev, JSON.parse(fields));
-  ev.eventPhase = phase;
-  ev.target = __wrap(targetId);
-  ev.currentTarget = __wrap(currentTargetId);
-  try { __fns[idx](ev); }
-  catch (e) { flags.error = __msg(e); }
-  return flags;
-}
 
 function __invoke_timer(idx) {
   try { __fns[idx](); return null; }
@@ -145,12 +115,6 @@ function __unlisten(node, type, fn, capture) {
   return false;
 }
 
-function __dispatch(node, ev) {
-  if (typeof ev === "string") ev = { type: ev };
-  if (!ev || typeof ev.type !== "string") throw new TypeError("dispatchEvent requires an event with a type");
-  return __dom_dispatch(node, ev.type, !!ev.bubbles, !!ev.cancelable);
-}
-
 var document = {
   appendChild: function (child) { __dom_append_child(0, child.__node); return child; },
   createElement: function (name) { return __wrap(__dom_create_element(String(name))); },
@@ -191,29 +155,6 @@ Object.defineProperty(document, "head", {
   },
 });
 
-// DOM §2.2, Web IDL §3.8. Class construction enforces the new requirement.
-// Convert the required DOMString before accessing dictionary members.
-const __Event = class Event {
-  constructor(type, init = undefined) {
-    if (arguments.length === 0 || typeof type === "symbol") {
-      throw new TypeError("Event requires a string type");
-    }
-    type = String(type);
-    if (init != null && typeof init !== "object" && typeof init !== "function") {
-      throw new TypeError("EventInit must be a dictionary");
-    }
-    const bubbles = !!(init && init.bubbles);
-    const cancelable = !!(init && init.cancelable);
-    return __make_event(type, bubbles, cancelable, undefined, Object.getPrototypeOf(this));
-  }
-};
-["NONE", "CAPTURING_PHASE", "AT_TARGET", "BUBBLING_PHASE"].forEach((name, value) => {
-  for (const holder of [__Event, __Event.prototype]) {
-    Object.defineProperty(holder, name, { value, enumerable: true });
-  }
-});
-globalThis.Event = __Event;
-
 function setTimeout(fn, delay) {
   if (typeof fn !== "function") throw new TypeError("setTimeout requires a function");
   return __dom_set_timeout(__store(fn), __norm_delay(delay));
@@ -234,4 +175,6 @@ globalThis.setTimeout = setTimeout;
 globalThis.clearTimeout = clearTimeout;
 globalThis.setInterval = setInterval;
 globalThis.clearInterval = clearInterval;
-"#;
+"#,
+    include_str!("events.js")
+);

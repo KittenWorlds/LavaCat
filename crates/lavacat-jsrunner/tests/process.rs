@@ -177,6 +177,105 @@ fn target_invocations_observe_distinct_listener_snapshots() {
 }
 
 #[test]
+fn event_state_and_custom_detail_stay_in_the_originating_realm() {
+    for binary in [executable(), env!("CARGO_BIN_EXE_lavacat-jsrunner-boa")] {
+        let mut runner = launch(binary, 15);
+        runner
+            .create_context("<!doctype html><div id='target'></div>", "")
+            .unwrap();
+        runner
+            .evaluate(
+                r##"
+            const target = document.getElementById("target");
+            for (const fail of [() => new CustomEvent(), () => CustomEvent("x"),
+                                 () => new CustomEvent(Symbol()), () => new Event("x").initEvent()]) {
+                try { fail(); throw Error("missing TypeError"); }
+                catch (e) { if (!(e instanceof TypeError)) throw e; }
+            }
+            const reads = [];
+            const ordered = new CustomEvent("ordered", {
+                get bubbles() { reads.push("b"); },
+                get cancelable() { reads.push("c"); },
+                get composed() { reads.push("p"); },
+                get detail() { reads.push("d"); return false; }
+            });
+            if (reads.join() !== "b,c,p,d" || ordered.detail !== false) throw Error("dictionary order");
+            const payload = {ref: target};
+            payload.self = payload;
+            const event = new CustomEvent("payload", {
+                bubbles: true, cancelable: true, composed: true, detail: payload
+            });
+            if (!(event instanceof Event) || !(event instanceof CustomEvent) ||
+                event.detail !== payload || !event.composed || event.isTrusted ||
+                Reflect.set(event, "isTrusted", true) ||
+                Object.getOwnPropertyDescriptor(event, "isTrusted").configurable)
+                throw Error("custom event creation");
+            const stamp = event.timeStamp;
+            if (!Number.isFinite(stamp) || stamp < 0 || stamp > 60000 ||
+                new Event("t").timeStamp < stamp) throw Error("timestamp");
+            const seen = [];
+            document.addEventListener("payload", function(e) {
+                if (this !== document || e !== event || e.detail.ref !== e.target ||
+                    e.srcElement !== target || e.timeStamp !== stamp) throw Error("identity");
+                e.initCustomEvent("wrong", false, false, null);
+                if (e.type !== "payload" || e.detail !== payload) throw Error("init during dispatch");
+                try { target.dispatchEvent(e); throw Error("missing reentrancy error"); }
+                catch (error) {
+                    if (!(error instanceof DOMException) || error.name !== "InvalidStateError") throw error;
+                }
+                seen.push("capture");
+            }, true);
+            target.addEventListener("payload", e => {
+                const inner = new CustomEvent("nested", {detail: e});
+                target.dispatchEvent(inner);
+                if (e !== event || e.eventPhase !== Event.AT_TARGET) throw Error("nested dispatch");
+                e.returnValue = false;
+                e.returnValue = true;
+                seen.push("target");
+            });
+            target.addEventListener("nested", e => {
+                if (e.detail === event && e !== event) seen.push("nested");
+            });
+            document.addEventListener("payload", e => {
+                if (e === event && e.defaultPrevented && !e.returnValue) seen.push("bubble");
+            });
+            if (target.dispatchEvent(event) || seen.join() !== "capture,nested,target,bubble" ||
+                event.currentTarget !== null || event.target !== target ||
+                event.eventPhase !== Event.NONE || event.returnValue) throw Error("dispatch " + seen);
+            event.initCustomEvent("again");
+            if (event.type !== "again" || event.target !== null || event.detail !== null ||
+                event.defaultPrevented || event.cancelable || event.bubbles || !event.composed ||
+                event.timeStamp !== stamp) throw Error("reinitialize");
+            event.returnValue = false;
+            if (!event.returnValue) throw Error("non-cancelable");
+            event.initEvent("last", false, true);
+            event.preventDefault();
+            if (target.dispatchEvent(event)) throw Error("canceled without listeners");
+            let hits = 0;
+            target.addEventListener("last", () => { ++hits; });
+            event.cancelBubble = true;
+            event.cancelBubble = false;
+            target.dispatchEvent(event);
+            if (hits || event.cancelBubble) throw Error("stop must clear after dispatch");
+            target.dispatchEvent(event);
+            if (hits !== 1 || new CustomEvent("x").detail !== null) throw Error("reuse");
+            const broken = new Event("broken");
+            target.addEventListener("broken", () => { throw Error("listener failed"); });
+            let failed = false;
+            try { target.dispatchEvent(broken); } catch (e) { failed = true; }
+            if (!failed || broken.currentTarget !== null || broken.eventPhase !== Event.NONE)
+                throw Error("failed dispatch cleanup");
+            broken.initEvent("last");
+            target.dispatchEvent(broken);
+            if (hits !== 2) throw Error("reuse after failure");
+        "##,
+            )
+            .unwrap();
+        runner.heartbeat().unwrap();
+    }
+}
+
+#[test]
 fn an_abi_compatible_peer_claiming_isolation_is_insufficient() {
     assert!(
         RunnerController::spawn_with_isolation(

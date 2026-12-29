@@ -191,6 +191,8 @@ pub struct JsrtGate {
     pub(crate) state: Rc<RefCell<RuntimeState>>,
     /// 绑定面改动过文档的脏位（chrome 重排触发用；Cell 免借用冲突）。
     mutated: Rc<Cell<bool>>,
+    /// 与本次脚本运行时同寿命，所有适配层克隆共享同一个时间原点。
+    time_origin: std::time::Instant,
 }
 
 impl JsrtGate {
@@ -200,7 +202,15 @@ impl JsrtGate {
             document,
             state,
             mutated: Rc::new(Cell::new(false)),
+            time_origin: std::time::Instant::now(),
         }
+    }
+
+    /// DOM §2.2 Event.timeStamp，按 [High Resolution Time](https://w3c.github.io/hr-time/#dfn-coarsen-time)
+    /// 使用运行时相对的单调毫秒数。无跨源隔离能力时分辨率限制为 100 微秒。
+    #[must_use]
+    pub fn event_time_stamp(&self) -> f64 {
+        (self.time_origin.elapsed().as_secs_f64() * 10_000.0).floor() / 10.0
     }
 
     /// 脏位句柄：[`JsrtRuntime`](super::JsrtRuntime) 凭此读取重排触发。

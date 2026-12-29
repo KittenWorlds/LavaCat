@@ -324,6 +324,13 @@ fn register_all<'js>(
     {
         let gate = gate.clone();
         globals.set(
+            "__dom_event_time",
+            Function::new(ctx.clone(), move || gate.event_time_stamp())?,
+        )?;
+    }
+    {
+        let gate = gate.clone();
+        globals.set(
             "__dom_dispatch",
             Function::new(
                 ctx.clone(),

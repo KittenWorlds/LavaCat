@@ -24,8 +24,7 @@
   {
     "path": "dom/events/Event-constructors.any.js",
     "sha256": "860c64f2813cc3e31547aeb49f0a56ec9dde1e1bdfe0a4be7d94155bfbc1028b",
-    "expected": "PPPAAPPPPPPPPR",
-    "reason": "第 4、5 项事件属性缺失，第 14 项缺少 CustomEvent"
+    "expected": "PPPPPPPPPPPPPP"
   },
   {
     "path": "dom/events/Event-dispatch-order-at-target.html",

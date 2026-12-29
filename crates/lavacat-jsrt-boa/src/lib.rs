@@ -105,6 +105,7 @@ const FUNCTIONS: &[&str] = &[
     "add_event_listener",
     "remove_event_listener",
     "dispatch",
+    "event_time",
     "set_timeout",
     "set_interval",
     "clear_timeout",
@@ -353,6 +354,7 @@ fn binding(op: &str, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
                 .map(Into::into)
                 .map_err(binding_error);
         }
+        "event_time" => return Ok(gate.event_time_stamp().into()),
         "dispatch" => {
             let event = &mut Event::new(string(1)?, boolean(2)?, boolean(3)?);
             let scope = Scope(RefCell::new(ctx));
