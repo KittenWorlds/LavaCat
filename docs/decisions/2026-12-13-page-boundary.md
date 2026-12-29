@@ -1,5 +1,8 @@
 # Page ownership and media slots (#4, #22, #23)
 
+For the current navigation policy, platform coverage and recovery limits, see
+[the window security model](../page-security.md).
+
 The page crate moves the existing resource, script and layout modules together.
 This lets the child own the arena and the engine without depending on winit,
 the compositor or device brokers. Chrome re-exports the existing entry points

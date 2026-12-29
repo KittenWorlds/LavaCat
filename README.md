@@ -24,7 +24,7 @@ LAVACAT_ACCEPTANCE_ORIGIN=http://127.0.0.1:8472 cargo run -p lavacat-chrome --bi
 Linux 窗口在交付文档前要求[页面进程隔离](docs/decisions/2026-12-28-linux-page-isolation.md)。
 需使用支持 user namespace、seccomp 和 procfs 的系统，安装系统字体。
 F12 可查看实际页面 PID 和隔离状态。检查失败时停止加载，不自动放宽限制。
-其他平台尚未接入此后端。
+其他平台尚未接入此后端。详见[页面安全模型和验收记录](docs/page-security.md)。
 
 起窗口后地址栏输入 `http://127.0.0.1:8472/` 可进入验收页，支持滚动与滚动条拖拽（含容器滚动）、链接点击、
 悬停光标、地址栏编辑与快捷键、后退/前进/刷新、页面文本选择与复制、favicon、
