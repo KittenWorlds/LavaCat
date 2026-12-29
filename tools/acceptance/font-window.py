@@ -185,7 +185,7 @@ def start(stack, executable, origin):
     return browser, window
 
 
-def check_installed(browser, executable):
+def check_installed(browser, window, executable):
     # Only inspect this window's own verified descendants. No development
     # fallback executable may satisfy the installed-package smoke test.
     def running(engine):
@@ -197,6 +197,17 @@ def check_installed(browser, executable):
         expected = executable.parent / "runners" / f"lavacat-jsrunner-{engine}"
         return argv0 == os.fsencode(expected)
 
+    def painted():
+        # reject_navigation sets the title before the first frame arrives.
+        # F6 is ignored until that frame exists. Look for dark text on the
+        # light body below the toolbar, well away from any diagnostic panel.
+        pixels = subprocess.check_output(
+            ["import", "-window", window, "-crop", "420x130+18+55", "-depth", "8", "gray:-"],
+            timeout=5,
+        )
+        return sum(value < 128 for value in pixels) > 100 and pixels.count(255) > len(pixels) // 2
+
+    ready(painted, browser, "painted blocked navigation")
     ready(lambda: running("quickjs"), browser, "installed QuickJS")
     for engine in ("boa", "quickjs"):
         xdo("key", "--clearmodifiers", "F6")
@@ -217,7 +228,9 @@ def check_closed(executable, origin=None):
         ready(lambda: pages(browser), browser, "verified internal document")
         print("T6: navigation rejected before HTTP", flush=True)
         if origin is not None:
-            check_installed(browser, executable)
+            check_installed(browser, window, executable)
+            if stats().get("/policy.html", 0) != before:
+                raise AssertionError("installed window contacted the blocked site")
 
 
 def check_local(browser, window):
