@@ -642,6 +642,7 @@ pub(crate) fn used_line_height(style: &ComputedStyle, metrics: FontMetrics) -> f
         // computed 阶段已折算；防御性处理
         LineHeightValue::Percent(fraction) => fraction * style.font_size,
         LineHeightValue::Em(em) => em * style.font_size,
+        LineHeightValue::Rem(rem) => rem * style.root_font_size,
     }
 }
 

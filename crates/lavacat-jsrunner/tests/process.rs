@@ -330,6 +330,28 @@ fn query_selector_all_returns_a_static_scoped_node_list() {
 }
 
 #[test]
+fn root_relative_type_tracks_the_document_after_style_changes() {
+    for binary in [executable(), env!("CARGO_BIN_EXE_lavacat-jsrunner-boa")] {
+        let mut runner = launch(binary, 15);
+        runner
+            .create_context("<!doctype html><html style='font-size: 125%'><body style='font-size: 2em'><p id='x' style='font: 1.5rem/2rem serif'>x</p></body></html>", "")
+            .unwrap();
+        runner
+            .evaluate(
+                r##"
+            const el = document.getElementById("x");
+            const size = node => document.getComputedStyle(node)["font-size"];
+            if (size(document.body) !== "40px" || size(el) !== "30px") throw Error("root size");
+            document.documentElement.setAttribute("style", "font-size: 1.5rem");
+            if (size(document.body) !== "48px" || size(el) !== "36px") throw Error("restyle");
+        "##,
+            )
+            .unwrap();
+        runner.heartbeat().unwrap();
+    }
+}
+
+#[test]
 fn an_abi_compatible_peer_claiming_isolation_is_insufficient() {
     assert!(
         RunnerController::spawn_with_isolation(

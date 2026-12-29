@@ -46,6 +46,8 @@ pub struct ComputedStyle {
     pub background_image: BackgroundImageValue,
     /// 计算字号（CSS px）。
     pub font_size: f32,
+    /// 根元素的计算字号（CSS px），供 CSS Values 4 §6.1.1 的 rem 换算使用。
+    pub root_font_size: f32,
     /// 计算字重（1–1000）。
     pub font_weight: f32,
     /// `font-style`。
@@ -220,6 +222,7 @@ impl ComputedStyle {
             background_color: Rgba::transparent(),
             background_image: BackgroundImageValue::None,
             font_size: MEDIUM_FONT_SIZE,
+            root_font_size: MEDIUM_FONT_SIZE,
             font_weight: 400.0,
             font_style: FontStyleValue::Normal,
             font_family: vec![FontFamilyValue::Generic("serif")],
@@ -1061,6 +1064,7 @@ fn resolve_all(
     let initial = ComputedStyle::initial();
     let mut style = initial.clone();
     let parent_font_size = parent.map_or(MEDIUM_FONT_SIZE, |p| p.font_size);
+    let root_size = parent.map(|p| p.root_font_size);
     let parent_font_weight = parent.map_or(400.0, |p| p.font_weight);
 
     for property in PROPERTY_ORDER {
@@ -1085,7 +1089,11 @@ fn resolve_all(
                 style.background_image = value.clone();
             }
             (PropertyId::FontSize, Decision::Use(PropertyValue::FontSize(value))) => {
-                style.font_size = compute_font_size(value, parent_font_size);
+                style.font_size = compute_font_size(
+                    value,
+                    parent_font_size,
+                    root_size.unwrap_or(MEDIUM_FONT_SIZE),
+                );
             }
             (PropertyId::FontWeight, Decision::Use(PropertyValue::FontWeight(value))) => {
                 style.font_weight = compute_font_weight(value, parent_font_weight);
@@ -1100,6 +1108,9 @@ fn resolve_all(
                     LineHeightValue::Percent(fraction) => {
                         LineHeightValue::Length(clamp_computed(style.font_size * fraction))
                     }
+                    LineHeightValue::Rem(rem) => LineHeightValue::Length(clamp_computed(
+                        root_size.unwrap_or(style.font_size) * rem,
+                    )),
                     LineHeightValue::Em(em) => {
                         LineHeightValue::Length(clamp_computed(style.font_size * em))
                     }
@@ -1468,6 +1479,7 @@ fn resolve_all(
             _ => {}
         }
     }
+    style.root_font_size = root_size.unwrap_or(style.font_size);
     // 双轴可见性转换（CSS Overflow 3 §3 简化档）：一轴非 visible 时，另一轴的
     // `visible` computed 为 `auto`（规范原文含 `clip` 对应 `hidden` 的半边；
     // `clip` 未建模，`hidden`/`scroll`/`auto` 均触发转换）。在全部属性求值
@@ -1511,10 +1523,11 @@ fn resolve_text_decoration_color(value: TextDecorationColorValue, color: Rgba) -
 /// `font-size` 计算值（CSS Fonts 4 §2.5：长度/百分比相对父元素计算字号）。
 ///
 /// 相对单位乘积过卫生钳：继承链上的巨数 em/百分比不得算出 `inf`。
-fn compute_font_size(value: &FontSizeValue, parent_font_size: f32) -> f32 {
+fn compute_font_size(value: &FontSizeValue, parent_font_size: f32, root_font_size: f32) -> f32 {
     clamp_computed(match value {
         FontSizeValue::Px(px) => *px,
         FontSizeValue::Em(em) => parent_font_size * em,
+        FontSizeValue::Rem(rem) => root_font_size * rem,
         FontSizeValue::Percent(fraction) => parent_font_size * fraction,
         FontSizeValue::Absolute(size) => MEDIUM_FONT_SIZE * size.factor(),
         FontSizeValue::Larger => adjacent_size(parent_font_size, true),
@@ -1717,6 +1730,52 @@ mod tests {
             "p",
         );
         assert_eq!(style.color, Rgba::opaque(255, 0, 0));
+    }
+
+    #[test]
+    fn rem_uses_initial_size_at_root_and_computed_root_below_it() {
+        let doc = build_document("<!doctype html><main><p><b>x</b></p></main>");
+        let stylesheet = Stylesheet::parse(
+            "html { font-size: 1.25rem; line-height: 2rem } main { font-size: 2em }
+             p { font: 1.5REM/1.75rem serif } b { font-size: 50% }",
+        );
+        let styles = compute_document_styles(&doc, &[&stylesheet], None);
+        let check = |name: &str, size: f32, line: f32| {
+            let id = find_first_by_name(&doc, name).unwrap();
+            assert_eq!(styles[&id].font_size, size, "{name}");
+            assert_eq!(
+                styles[&id].line_height,
+                LineHeightValue::Length(line),
+                "{name}"
+            );
+        };
+        check("html", 20.0, 40.0);
+        check("main", 40.0, 40.0);
+        check("p", 30.0, 35.0);
+        check("b", 15.0, 35.0);
+    }
+
+    #[test]
+    fn rem_tracks_root_changes_and_clamps_after_multiplication() {
+        let doc = build_document("<!doctype html><p style='font-size:2rem;line-height:3rem'>x</p>");
+        let p = find_first_by_name(&doc, "p").unwrap();
+        let mut cache = InlineStyleCache::new();
+        for (root, size, line) in [
+            ("10px", 20.0, 30.0),
+            ("0", 0.0, 0.0),
+            ("150%", 48.0, 72.0),
+            ("1e30rem", MAX_CSS_LENGTH, MAX_CSS_LENGTH),
+        ] {
+            let sheet = Stylesheet::parse(&format!("html {{ font-size: {root} }}"));
+            let styles =
+                compute_document_styles_in_with_cache(&doc, &[&sheet], None, None, &mut cache);
+            assert_eq!(styles[&p].font_size, size, "{root}");
+            assert_eq!(
+                styles[&p].line_height,
+                LineHeightValue::Length(line),
+                "{root}"
+            );
+        }
     }
 
     #[test]

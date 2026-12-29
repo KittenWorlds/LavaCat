@@ -10,7 +10,8 @@
 //! - display：[CSS Display Module Level 3](https://drafts.csswg.org/css-display-3/#the-display-properties)
 //! - text-align：[CSS Text Module Level 4](https://drafts.csswg.org/css-text-4/#text-align-property)
 //!
-//! 已知偏差（按需再补，见本轮 goal.md 非目标）：`rem` / `ex` / `ch` 等
+//! `rem` 仅支持字号、行高及 font 简写中的对应值。
+//! 已知偏差（按需再补，见本轮 goal.md 非目标）：`ex` / `ch` 等
 //! 相对单位、`currentcolor`、`color-mix()` 等函数色、`display` 的多关键字
 //! 语法与 ruby 内部盒、`var()` 均视为无效声明（浏览器会接受其中的合法值）。
 //! 视口单位（`vw`/`vh`/`vmin`/`vmax`）只在盒级长度属性（width/height/min/max、
@@ -780,6 +781,8 @@ pub enum FontSizeValue {
     Px(f32),
     /// 相对父元素计算字号的 em。
     Em(f32),
+    /// CSS Values 4 §6.1.1：相对根元素字号。根元素自身使用初始字号。
+    Rem(f32),
     /// 相对父元素计算字号的百分比，以小数存储（`120%` → `1.2`）。
     Percent(f32),
     /// 绝对尺寸关键字。
@@ -832,6 +835,8 @@ pub enum LineHeightValue {
     Length(f32),
     /// 相对自身 font-size 的 em。
     Em(f32),
+    /// CSS Values 4 §6.1.1：相对根元素的计算字号。
+    Rem(f32),
     /// 百分比（以小数存储，`150%` → `1.5`；computed 阶段乘 font-size）。
     Percent(f32),
 }
@@ -1435,6 +1440,11 @@ fn parse_line_height(input: &mut Parser<'_>) -> Result<LineHeightValue, ()> {
         Token::Dimension { value, unit, .. } => {
             if unit.eq_ignore_ascii_case("em") {
                 sanitize_number(*value).map(LineHeightValue::Em).ok_or(())
+            } else if unit.eq_ignore_ascii_case("rem") {
+                sanitize_number(*value)
+                    .filter(|value| *value >= 0.0)
+                    .map(LineHeightValue::Rem)
+                    .ok_or(())
             } else {
                 length_to_px(*value, unit)
                     .map(LineHeightValue::Length)
@@ -2494,6 +2504,11 @@ fn parse_font_size(input: &mut Parser<'_>) -> Result<FontSizeValue, ()> {
         Token::Dimension { value, unit, .. } => {
             if unit.eq_ignore_ascii_case("em") {
                 sanitize_number(*value).map(FontSizeValue::Em).ok_or(())
+            } else if unit.eq_ignore_ascii_case("rem") {
+                sanitize_number(*value)
+                    .filter(|value| *value >= 0.0)
+                    .map(FontSizeValue::Rem)
+                    .ok_or(())
             } else {
                 length_to_px(*value, unit).map(FontSizeValue::Px).ok_or(())
             }
@@ -3623,7 +3638,14 @@ mod tests {
             PropertyValue::FontSize(FontSizeValue::Larger)
         );
         parse_err(PropertyId::FontSize, "16");
-        parse_err(PropertyId::FontSize, "2rem");
+        assert_eq!(
+            parse_one(PropertyId::FontSize, "2rEm"),
+            PropertyValue::FontSize(FontSizeValue::Rem(2.0))
+        );
+        for property in [PropertyId::FontSize, PropertyId::LineHeight] {
+            parse_err(property, "-1rem");
+            parse_err(property, "1e999rem");
+        }
         parse_err(PropertyId::FontSize, "medium small");
     }
 
