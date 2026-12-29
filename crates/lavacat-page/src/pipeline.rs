@@ -731,7 +731,7 @@ fn resolve_corner_radii(style: &ComputedStyle, width: f32, height: f32) -> [f32;
         let radius = match value {
             BorderRadiusValue::Length(px) => px,
             BorderRadiusValue::Percent(p) => (p * width).min(p * height),
-            BorderRadiusValue::Viewport(..) => 0.0,
+            BorderRadiusValue::Rem(_) | BorderRadiusValue::Viewport(..) => 0.0,
         };
         if radius.is_finite() && radius > 0.0 {
             radius
@@ -1439,6 +1439,41 @@ mod tests {
         );
         assert_eq!(page.styles[&div].width, SizeValue::Length(400.0), "50vw");
         assert_eq!(page.styles[&div].height, SizeValue::Length(60.0), "10vh");
+    }
+
+    #[test]
+    fn rem_boxes_relayout_cached_inline_styles_when_root_changes() {
+        let mut page = load_page(
+            "<!doctype html><body style='margin:0; font-size:40px; width:6rem; height:2rem; padding:.5rem; border-radius:.25rem'></body>",
+            "html { font-size: 20px }",
+        );
+        let shaper = lavacat_text::ParleyTextShaper::new();
+        for size in [20.0, 24.0, 0.0] {
+            replace_stylesheets(
+                &mut page,
+                vec![Stylesheet::parse(&format!(
+                    "html {{ font-size: {size}px }}"
+                ))],
+            );
+            recascade(
+                &mut page,
+                MediaViewport {
+                    width: 800.0,
+                    height: 600.0,
+                },
+            );
+            let root = layout_page(&page, &shaper, 800.0).expect("html");
+            let body = root.children.first().expect("body");
+            let rect = body.border_box;
+            assert_eq!(rect.width, 7.0 * size);
+            assert_eq!(rect.height, 3.0 * size);
+            assert_eq!(body.padding.left, 0.5 * size);
+            let style = &page.styles[&body.node];
+            assert_eq!(
+                resolve_corner_radii(style, rect.width, rect.height),
+                [0.25 * size; 4]
+            );
+        }
     }
 
     /// 布局一段文本页供缓存测试用。

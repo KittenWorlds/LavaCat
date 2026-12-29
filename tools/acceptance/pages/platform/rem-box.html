@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>rem 盒尺寸与间距</title>
+<style>
+  html { font-size: 20px; }
+  body { margin: 24px; font: 16px/24px sans-serif; color: #182735; background-color: white; }
+  #switch { width: 416px; background-color: #115b84; color: white; line-height: 42px; text-align: center; }
+  #samples { font-size: 32px; }
+  .sample { display: flex; background-color: #d5f1fc; }
+  .sample div { background-color: #142b39; }
+  #relative { width: 12rem; height: 2rem; padding: .5rem; margin-left: 1rem; gap: 1rem; border-radius: .5rem; }
+  #relative div { flex-basis: 5.5rem; height: 2rem; }
+  #reference { width: 240px; height: 40px; padding: 10px; margin-left: 20px; gap: 20px; border-radius: 10px; }
+  #reference div { flex-basis: 110px; height: 40px; }
+  #reference.large { width: 288px; height: 48px; padding: 12px; margin-left: 24px; gap: 24px; border-radius: 12px; }
+  #reference.large div { flex-basis: 132px; height: 48px; }
+</style>
+</head>
+<body>
+<div id="switch">切换根字号</div>
+<p>上行用 rem，下行用 px。两行的外框、圆角和深色块应对齐。</p>
+<div id="samples">
+  <div class="sample" id="relative"><div></div><div></div></div>
+  <div class="sample" id="reference"><div></div><div></div></div>
+</div>
+<p>根字号为 20px 时，每行外框 260 × 60px，两块间隔 20px。</p>
+<p>点击蓝色区域后，根字号变为 24px，外框 312 × 72px，间隔 24px。再次点击应恢复。</p>
+<script>
+  document.getElementById("switch").addEventListener("click", function () {
+    const root = document.documentElement;
+    const large = root.getAttribute("style") !== "font-size: 24px";
+    root.setAttribute("style", large ? "font-size: 24px" : "font-size: 20px");
+    document.getElementById("reference").setAttribute("class", large ? "sample large" : "sample");
+  });
+</script>
+</body>
+</html>

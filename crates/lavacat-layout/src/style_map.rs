@@ -224,12 +224,13 @@ fn finite(value: f32) -> Option<f32> {
 ///
 /// 视口单位只在 cascade 提供视口时折算为 `Length`；未折算的残留值按
 /// `auto` 降级（chrome 管线总在布局前带视口重级联，正常不会出现）。
+/// `rem` 由级联无条件折算，手工构造的未折算值沿用各属性的视口单位兜底。
 fn map_dimension(v: SizeValue) -> Dimension {
     match v {
         SizeValue::Auto => sh::auto(),
         SizeValue::Length(f) => finite(f).map_or_else(sh::auto, sh::length),
         SizeValue::Percent(p) => finite(p).map_or_else(sh::auto, sh::percent),
-        SizeValue::Viewport(..) => sh::auto(),
+        SizeValue::Rem(_) | SizeValue::Viewport(..) => sh::auto(),
     }
 }
 
@@ -239,7 +240,7 @@ fn map_lp_auto(v: SizeValue) -> LengthPercentageAuto {
         SizeValue::Auto => sh::auto(),
         SizeValue::Length(f) => finite(f).map_or_else(sh::auto, sh::length),
         SizeValue::Percent(p) => finite(p).map_or_else(sh::auto, sh::percent),
-        SizeValue::Viewport(..) => sh::auto(),
+        SizeValue::Rem(_) | SizeValue::Viewport(..) => sh::auto(),
     }
 }
 
@@ -248,7 +249,7 @@ fn margin_side(v: MarginValue) -> LengthPercentageAuto {
         MarginValue::Length(f) => finite(f).map_or_else(sh::auto, sh::length),
         MarginValue::Percent(p) => finite(p).map_or_else(sh::auto, sh::percent),
         MarginValue::Auto => sh::auto(),
-        MarginValue::Viewport(..) => sh::auto(),
+        MarginValue::Rem(_) | MarginValue::Viewport(..) => sh::auto(),
     }
 }
 
@@ -257,7 +258,7 @@ fn padding_side(v: PaddingValue) -> LengthPercentage {
         PaddingValue::Length(f) => sh::length(finite(f).unwrap_or(0.0)),
         PaddingValue::Percent(p) => sh::percent(finite(p).unwrap_or(0.0)),
         // 未折算的视口单位按 0 降级（padding 无 auto）。
-        PaddingValue::Viewport(..) => sh::length(0.0),
+        PaddingValue::Rem(_) | PaddingValue::Viewport(..) => sh::length(0.0),
     }
 }
 
@@ -268,7 +269,7 @@ fn inset_side(v: InsetValue) -> LengthPercentageAuto {
         InsetValue::Length(f) => finite(f).map_or_else(sh::auto, sh::length),
         InsetValue::Percent(p) => finite(p).map_or_else(sh::auto, sh::percent),
         InsetValue::Auto => sh::auto(),
-        InsetValue::Viewport(..) => sh::auto(),
+        InsetValue::Rem(_) | InsetValue::Viewport(..) => sh::auto(),
     }
 }
 
@@ -282,7 +283,7 @@ fn gap_side(v: GapValue) -> LengthPercentage {
         GapValue::Length(f) => sh::length(finite(f).unwrap_or(0.0)),
         GapValue::Percent(p) => sh::percent(finite(p).unwrap_or(0.0)),
         // `normal` 在 flex/grid 中等价于 0；未折算的视口单位同。
-        GapValue::Normal | GapValue::Viewport(..) => sh::length(0.0),
+        GapValue::Normal | GapValue::Rem(_) | GapValue::Viewport(..) => sh::length(0.0),
     }
 }
 

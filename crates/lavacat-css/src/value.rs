@@ -10,12 +10,13 @@
 //! - display：[CSS Display Module Level 3](https://drafts.csswg.org/css-display-3/#the-display-properties)
 //! - text-align：[CSS Text Module Level 4](https://drafts.csswg.org/css-text-4/#text-align-property)
 //!
-//! `rem` 仅支持字号、行高及 font 简写中的对应值。
+//! `rem` 支持字号、行高、font 简写中的对应值，以及下列支持视口单位的盒级长度。
+//! 边框线宽、grid 轨道等其他属性尚不支持 `rem`。
 //! 已知偏差（按需再补，见本轮 goal.md 非目标）：`ex` / `ch` 等
 //! 相对单位、`currentcolor`、`color-mix()` 等函数色、`display` 的多关键字
 //! 语法与 ruby 内部盒、`var()` 均视为无效声明（浏览器会接受其中的合法值）。
 //! 视口单位（`vw`/`vh`/`vmin`/`vmax`）只在盒级长度属性（width/height/min/max、
-//! inset、margin、padding、gap、border-radius）上接受；`font-size` /
+//! flex-basis、inset、margin、padding、gap、border-radius）上接受；`font-size` /
 //! `border-width` / `line-height` 上的视口单位视为无效声明。
 //!
 //! K2 绘制扩展基础档（记偏差）：`text-decoration-line` 只认单关键字
@@ -857,6 +858,8 @@ pub enum SizeValue {
     /// 视口单位（`50vw` → `Viewport(50.0, Vw)`）；cascade 在 computed 阶段
     /// 按视口尺寸折算为 [`SizeValue::Length`]，无视口信息时原样保留。
     Viewport(f32, ViewportUnit),
+    /// CSS Values 4 §6.1.1：相对根元素计算字号，级联时折算为绝对长度。
+    Rem(f32),
 }
 
 /// `box-sizing` 值
@@ -942,6 +945,8 @@ pub enum InsetValue {
     Auto,
     /// 视口单位；cascade 在 computed 阶段折算（同 [`SizeValue::Viewport`]）。
     Viewport(f32, ViewportUnit),
+    /// CSS Values 4 §6.1.1：相对根元素计算字号，级联时折算为绝对长度。
+    Rem(f32),
 }
 
 /// `flex-direction` 值
@@ -1033,6 +1038,8 @@ pub enum GapValue {
     Normal,
     /// 视口单位；cascade 在 computed 阶段折算（同 [`SizeValue::Viewport`]）。
     Viewport(f32, ViewportUnit),
+    /// CSS Values 4 §6.1.1：相对根元素计算字号，级联时折算为绝对长度。
+    Rem(f32),
 }
 
 /// `grid-auto-flow` 值
@@ -1088,6 +1095,8 @@ pub enum MarginValue {
     Auto,
     /// 视口单位；cascade 在 computed 阶段折算（同 [`SizeValue::Viewport`]）。
     Viewport(f32, ViewportUnit),
+    /// CSS Values 4 §6.1.1：相对根元素计算字号，级联时折算为绝对长度。
+    Rem(f32),
 }
 
 /// `padding-*` 值
@@ -1102,6 +1111,8 @@ pub enum PaddingValue {
     Percent(f32),
     /// 视口单位；cascade 在 computed 阶段折算（同 [`SizeValue::Viewport`]）。
     Viewport(f32, ViewportUnit),
+    /// CSS Values 4 §6.1.1：相对根元素计算字号，级联时折算为绝对长度。
+    Rem(f32),
 }
 
 /// `border-*-width` 值
@@ -1253,6 +1264,8 @@ pub enum BorderRadiusValue {
     Percent(f32),
     /// 视口单位；cascade 在 computed 阶段折算（同 [`SizeValue::Viewport`]）。
     Viewport(f32, ViewportUnit),
+    /// CSS Values 4 §6.1.1：相对根元素计算字号，级联时折算为绝对长度。
+    Rem(f32),
 }
 
 /// linear-gradient 的一个色标
@@ -1588,6 +1601,9 @@ fn parse_size(input: &mut Parser<'_>) -> Result<SizeValue, ()> {
             if *value < 0.0 {
                 return Err(());
             }
+            if unit.eq_ignore_ascii_case("rem") {
+                return sanitize_number(*value).map(SizeValue::Rem).ok_or(());
+            }
             if let Some((amount, unit)) = viewport_length(*value, unit) {
                 return sanitize_number(amount)
                     .map(|amount| SizeValue::Viewport(amount, unit))
@@ -1693,6 +1709,9 @@ fn parse_inset(input: &mut Parser<'_>) -> Result<InsetValue, ()> {
             .map(InsetValue::Percent)
             .ok_or(()),
         Token::Dimension { value, unit, .. } => {
+            if unit.eq_ignore_ascii_case("rem") {
+                return sanitize_number(*value).map(InsetValue::Rem).ok_or(());
+            }
             if let Some((amount, unit)) = viewport_length(*value, unit) {
                 return sanitize_number(amount)
                     .map(|amount| InsetValue::Viewport(amount, unit))
@@ -1822,6 +1841,12 @@ fn parse_gap(input: &mut Parser<'_>) -> Result<GapValue, ()> {
             .map(GapValue::Percent)
             .ok_or(()),
         Token::Dimension { value, unit, .. } => {
+            if unit.eq_ignore_ascii_case("rem") {
+                return sanitize_number(*value)
+                    .filter(|v| *v >= 0.0)
+                    .map(GapValue::Rem)
+                    .ok_or(());
+            }
             if let Some((amount, unit)) = viewport_length(*value, unit) {
                 return sanitize_number(amount)
                     .map(|amount| GapValue::Viewport(amount, unit))
@@ -1926,6 +1951,9 @@ fn parse_margin(input: &mut Parser<'_>) -> Result<MarginValue, ()> {
             .map(MarginValue::Percent)
             .ok_or(()),
         Token::Dimension { value, unit, .. } => {
+            if unit.eq_ignore_ascii_case("rem") {
+                return sanitize_number(*value).map(MarginValue::Rem).ok_or(());
+            }
             if let Some((amount, unit)) = viewport_length(*value, unit) {
                 return sanitize_number(amount)
                     .map(|amount| MarginValue::Viewport(amount, unit))
@@ -1949,6 +1977,9 @@ fn parse_padding(input: &mut Parser<'_>) -> Result<PaddingValue, ()> {
         Token::Dimension { value, unit, .. } => {
             if *value < 0.0 {
                 return Err(());
+            }
+            if unit.eq_ignore_ascii_case("rem") {
+                return sanitize_number(*value).map(PaddingValue::Rem).ok_or(());
             }
             if let Some((amount, unit)) = viewport_length(*value, unit) {
                 return sanitize_number(amount)
@@ -2097,6 +2128,11 @@ fn parse_border_radius(input: &mut Parser<'_>) -> Result<BorderRadiusValue, ()> 
         Token::Dimension { value, unit, .. } => {
             if *value < 0.0 {
                 return Err(());
+            }
+            if unit.eq_ignore_ascii_case("rem") {
+                return sanitize_number(*value)
+                    .map(BorderRadiusValue::Rem)
+                    .ok_or(());
             }
             if let Some((amount, unit)) = viewport_length(*value, unit) {
                 return sanitize_number(amount)
@@ -3435,6 +3471,26 @@ mod tests {
         assert_eq!(PropertyId::from_name("color"), Some(PropertyId::Color));
         assert_eq!(PropertyId::from_name("grid-area"), None);
         assert_eq!(PropertyId::FontSize.as_str(), "font-size");
+    }
+
+    #[test]
+    fn rem_boxes_check_ranges_at_parse_time() {
+        for property in [
+            PropertyId::Width,
+            PropertyId::MaxHeight,
+            PropertyId::FlexBasis,
+            PropertyId::PaddingTop,
+            PropertyId::RowGap,
+            PropertyId::BorderTopLeftRadius,
+        ] {
+            parse_one(property, ".5REM");
+            parse_err(property, "-.5rem");
+            parse_err(property, "1e999rem");
+        }
+        for property in [PropertyId::MarginLeft, PropertyId::Top] {
+            parse_one(property, "-.5rEm");
+            parse_err(property, "-1e999rem");
+        }
     }
 
     #[test]

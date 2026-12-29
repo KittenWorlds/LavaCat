@@ -1034,10 +1034,11 @@ fn clamp_computed(value: f32) -> f32 {
     }
 }
 
-macro_rules! resolve_viewport {
+macro_rules! resolve_box_length {
     ($fn_name:ident, $enum:ident) => {
-        fn $fn_name(value: $enum, viewport: Option<MediaViewport>) -> $enum {
+        fn $fn_name(value: $enum, viewport: Option<MediaViewport>, rem_px: f32) -> $enum {
             match value {
+                $enum::Rem(amount) => $enum::Length(clamp_computed(amount * rem_px)),
                 $enum::Viewport(amount, unit) => match viewport {
                     Some(vp) => $enum::Length(viewport_px(amount, unit, vp)),
                     None => $enum::Viewport(amount, unit),
@@ -1048,12 +1049,12 @@ macro_rules! resolve_viewport {
     };
 }
 
-resolve_viewport!(resolve_size, SizeValue);
-resolve_viewport!(resolve_inset, InsetValue);
-resolve_viewport!(resolve_margin, MarginValue);
-resolve_viewport!(resolve_padding, PaddingValue);
-resolve_viewport!(resolve_gap, GapValue);
-resolve_viewport!(resolve_border_radius, BorderRadiusValue);
+resolve_box_length!(resolve_size, SizeValue);
+resolve_box_length!(resolve_inset, InsetValue);
+resolve_box_length!(resolve_margin, MarginValue);
+resolve_box_length!(resolve_padding, PaddingValue);
+resolve_box_length!(resolve_gap, GapValue);
+resolve_box_length!(resolve_border_radius, BorderRadiusValue);
 
 /// 逐属性解析出 computed style。
 fn resolve_all(
@@ -1068,6 +1069,8 @@ fn resolve_all(
     let parent_font_weight = parent.map_or(400.0, |p| p.font_weight);
 
     for property in PROPERTY_ORDER {
+        // PROPERTY_ORDER 先求字号，根元素的行高及盒尺寸因此使用它自己的计算字号。
+        let rem_px = root_size.unwrap_or(style.font_size);
         let decision = decide(property, winner(property, matched), parent);
         match (property, decision) {
             (PropertyId::Display, Decision::Use(PropertyValue::Display(value))) => {
@@ -1108,9 +1111,9 @@ fn resolve_all(
                     LineHeightValue::Percent(fraction) => {
                         LineHeightValue::Length(clamp_computed(style.font_size * fraction))
                     }
-                    LineHeightValue::Rem(rem) => LineHeightValue::Length(clamp_computed(
-                        root_size.unwrap_or(style.font_size) * rem,
-                    )),
+                    LineHeightValue::Rem(rem) => {
+                        LineHeightValue::Length(clamp_computed(rem_px * rem))
+                    }
                     LineHeightValue::Em(em) => {
                         LineHeightValue::Length(clamp_computed(style.font_size * em))
                     }
@@ -1184,22 +1187,22 @@ fn resolve_all(
                 style.z_index = *value;
             }
             (PropertyId::Width, Decision::Use(PropertyValue::Size(value))) => {
-                style.width = resolve_size(*value, viewport);
+                style.width = resolve_size(*value, viewport, rem_px);
             }
             (PropertyId::Height, Decision::Use(PropertyValue::Size(value))) => {
-                style.height = resolve_size(*value, viewport);
+                style.height = resolve_size(*value, viewport, rem_px);
             }
             (PropertyId::MinWidth, Decision::Use(PropertyValue::Size(value))) => {
-                style.min_width = resolve_size(*value, viewport);
+                style.min_width = resolve_size(*value, viewport, rem_px);
             }
             (PropertyId::MaxWidth, Decision::Use(PropertyValue::Size(value))) => {
-                style.max_width = resolve_size(*value, viewport);
+                style.max_width = resolve_size(*value, viewport, rem_px);
             }
             (PropertyId::MinHeight, Decision::Use(PropertyValue::Size(value))) => {
-                style.min_height = resolve_size(*value, viewport);
+                style.min_height = resolve_size(*value, viewport, rem_px);
             }
             (PropertyId::MaxHeight, Decision::Use(PropertyValue::Size(value))) => {
-                style.max_height = resolve_size(*value, viewport);
+                style.max_height = resolve_size(*value, viewport, rem_px);
             }
             (PropertyId::BoxSizing, Decision::Use(PropertyValue::BoxSizing(value))) => {
                 style.box_sizing = *value;
@@ -1214,7 +1217,7 @@ fn resolve_all(
                 style.flex_grow = *value;
             }
             (PropertyId::FlexBasis, Decision::Use(PropertyValue::FlexBasis(value))) => {
-                style.flex_basis = *value;
+                style.flex_basis = resolve_size(*value, viewport, rem_px);
             }
             (PropertyId::Position, Decision::Use(PropertyValue::Position(value))) => {
                 style.position = *value;
@@ -1226,16 +1229,16 @@ fn resolve_all(
                 style.clear = *value;
             }
             (PropertyId::Top, Decision::Use(PropertyValue::Inset(value))) => {
-                style.inset.top = resolve_inset(*value, viewport);
+                style.inset.top = resolve_inset(*value, viewport, rem_px);
             }
             (PropertyId::Right, Decision::Use(PropertyValue::Inset(value))) => {
-                style.inset.right = resolve_inset(*value, viewport);
+                style.inset.right = resolve_inset(*value, viewport, rem_px);
             }
             (PropertyId::Bottom, Decision::Use(PropertyValue::Inset(value))) => {
-                style.inset.bottom = resolve_inset(*value, viewport);
+                style.inset.bottom = resolve_inset(*value, viewport, rem_px);
             }
             (PropertyId::Left, Decision::Use(PropertyValue::Inset(value))) => {
-                style.inset.left = resolve_inset(*value, viewport);
+                style.inset.left = resolve_inset(*value, viewport, rem_px);
             }
             (PropertyId::FlexDirection, Decision::Use(PropertyValue::FlexDirection(value))) => {
                 style.flex_direction = *value;
@@ -1262,37 +1265,37 @@ fn resolve_all(
                 style.grid_template_rows = value.clone();
             }
             (PropertyId::RowGap, Decision::Use(PropertyValue::Gap(value))) => {
-                style.row_gap = resolve_gap(*value, viewport);
+                style.row_gap = resolve_gap(*value, viewport, rem_px);
             }
             (PropertyId::ColumnGap, Decision::Use(PropertyValue::Gap(value))) => {
-                style.column_gap = resolve_gap(*value, viewport);
+                style.column_gap = resolve_gap(*value, viewport, rem_px);
             }
             (PropertyId::GridAutoFlow, Decision::Use(PropertyValue::GridAutoFlow(value))) => {
                 style.grid_auto_flow = *value;
             }
             (PropertyId::MarginTop, Decision::Use(PropertyValue::Margin(value))) => {
-                style.margin.top = resolve_margin(*value, viewport);
+                style.margin.top = resolve_margin(*value, viewport, rem_px);
             }
             (PropertyId::MarginRight, Decision::Use(PropertyValue::Margin(value))) => {
-                style.margin.right = resolve_margin(*value, viewport);
+                style.margin.right = resolve_margin(*value, viewport, rem_px);
             }
             (PropertyId::MarginBottom, Decision::Use(PropertyValue::Margin(value))) => {
-                style.margin.bottom = resolve_margin(*value, viewport);
+                style.margin.bottom = resolve_margin(*value, viewport, rem_px);
             }
             (PropertyId::MarginLeft, Decision::Use(PropertyValue::Margin(value))) => {
-                style.margin.left = resolve_margin(*value, viewport);
+                style.margin.left = resolve_margin(*value, viewport, rem_px);
             }
             (PropertyId::PaddingTop, Decision::Use(PropertyValue::Padding(value))) => {
-                style.padding.top = resolve_padding(*value, viewport);
+                style.padding.top = resolve_padding(*value, viewport, rem_px);
             }
             (PropertyId::PaddingRight, Decision::Use(PropertyValue::Padding(value))) => {
-                style.padding.right = resolve_padding(*value, viewport);
+                style.padding.right = resolve_padding(*value, viewport, rem_px);
             }
             (PropertyId::PaddingBottom, Decision::Use(PropertyValue::Padding(value))) => {
-                style.padding.bottom = resolve_padding(*value, viewport);
+                style.padding.bottom = resolve_padding(*value, viewport, rem_px);
             }
             (PropertyId::PaddingLeft, Decision::Use(PropertyValue::Padding(value))) => {
-                style.padding.left = resolve_padding(*value, viewport);
+                style.padding.left = resolve_padding(*value, viewport, rem_px);
             }
             (PropertyId::BorderTopStyle, Decision::Use(PropertyValue::BorderStyle(value))) => {
                 style.border_style.top = *value;
@@ -1334,25 +1337,25 @@ fn resolve_all(
                 PropertyId::BorderTopLeftRadius,
                 Decision::Use(PropertyValue::BorderRadius(value)),
             ) => {
-                style.border_radius.top_left = resolve_border_radius(*value, viewport);
+                style.border_radius.top_left = resolve_border_radius(*value, viewport, rem_px);
             }
             (
                 PropertyId::BorderTopRightRadius,
                 Decision::Use(PropertyValue::BorderRadius(value)),
             ) => {
-                style.border_radius.top_right = resolve_border_radius(*value, viewport);
+                style.border_radius.top_right = resolve_border_radius(*value, viewport, rem_px);
             }
             (
                 PropertyId::BorderBottomRightRadius,
                 Decision::Use(PropertyValue::BorderRadius(value)),
             ) => {
-                style.border_radius.bottom_right = resolve_border_radius(*value, viewport);
+                style.border_radius.bottom_right = resolve_border_radius(*value, viewport, rem_px);
             }
             (
                 PropertyId::BorderBottomLeftRadius,
                 Decision::Use(PropertyValue::BorderRadius(value)),
             ) => {
-                style.border_radius.bottom_left = resolve_border_radius(*value, viewport);
+                style.border_radius.bottom_left = resolve_border_radius(*value, viewport, rem_px);
             }
             // 关键字与继承：按属性回退
             (property, decision @ (Decision::Parent | Decision::Initial)) => {
@@ -1602,13 +1605,66 @@ mod tests {
         cascade(&document, element, &refs, None, None)
     }
 
+    #[test]
+    fn rem_boxes_use_root_size_even_on_root_or_without_a_viewport() {
+        let doc = build_document("<!doctype html><main><div><p></p></div></main>");
+        let sheet = Stylesheet::parse(
+            "html { width: 10rem; font-size: 1.25rem } main { font-size: 40px }
+             div { width: 5Rem; height: 2rem; min-width: 1rem; max-width: 8rem;
+                   min-height: .5rem; max-height: 6rem; flex-basis: 4rem;
+                   margin: -.5rem auto; padding: 1rem .25rem; left: -2rem;
+                   gap: .5rem 1rem; border-radius: .25rem 50%; top: 2vh }
+             p { width: inherit; padding-left: inherit; font-size: 10px }",
+        );
+        let styles = compute_document_styles(&doc, &[&sheet], None);
+        let get = |name: &str| &styles[&find_first_by_name(&doc, name).unwrap()];
+        assert_eq!(get("html").width, SizeValue::Length(200.0));
+        let s = get("div");
+        assert_eq!(s.width, SizeValue::Length(100.0));
+        assert_eq!(s.height, SizeValue::Length(40.0));
+        assert_eq!(s.min_width, SizeValue::Length(20.0));
+        assert_eq!(s.max_width, SizeValue::Length(160.0));
+        assert_eq!(s.min_height, SizeValue::Length(10.0));
+        assert_eq!(s.max_height, SizeValue::Length(120.0));
+        assert_eq!(s.flex_basis, SizeValue::Length(80.0));
+        assert_eq!(s.margin.top, MarginValue::Length(-10.0));
+        assert_eq!(s.margin.left, MarginValue::Auto);
+        assert_eq!(s.padding.top, PaddingValue::Length(20.0));
+        assert_eq!(s.padding.left, PaddingValue::Length(5.0));
+        assert_eq!(s.inset.left, InsetValue::Length(-40.0));
+        assert_eq!(s.inset.top, InsetValue::Viewport(2.0, ViewportUnit::Vh));
+        assert_eq!(s.row_gap, GapValue::Length(10.0));
+        assert_eq!(s.column_gap, GapValue::Length(20.0));
+        assert_eq!(s.border_radius.top_left, BorderRadiusValue::Length(5.0));
+        assert_eq!(s.border_radius.bottom_right, BorderRadiusValue::Length(5.0));
+        assert_eq!(s.border_radius.top_right, BorderRadiusValue::Percent(0.5));
+        assert_eq!(get("p").width, s.width);
+        assert_eq!(get("p").padding.left, s.padding.left);
+    }
+
+    #[test]
+    fn rem_boxes_preserve_previous_declarations_and_clamp_products() {
+        let s = style_of(
+            "<div></div>",
+            &["div { font-size: 20px; margin-left: -1e9rem; width: 1e9rem;
+                   padding: 1rem; padding: 2rem -1rem; gap: 1rem; gap: -2rem;
+                   border-radius: .5rem; border-radius: 1rem -1rem; width: 1e999rem }"],
+            "div",
+        );
+        assert_eq!(s.margin.left, MarginValue::Length(-MAX_CSS_LENGTH));
+        assert_eq!(s.width, SizeValue::Length(MAX_CSS_LENGTH));
+        assert_eq!(s.padding.top, PaddingValue::Length(20.0));
+        assert_eq!(s.row_gap, GapValue::Length(20.0));
+        assert_eq!(s.border_radius.top_right, BorderRadiusValue::Length(10.0));
+    }
+
     /// 视口 800×600：vw/vh/vmin/vmax 按对应边 1% 折算为绝对 px。
     #[test]
     fn viewport_units_resolve_against_viewport() {
         let document = build_document("<div></div>");
         let sheet = Stylesheet::parse(
             "div { width: 50vw; min-height: 10vh; margin: 1vmin auto; \
-             padding: 1vmax; top: 2vw; row-gap: 3vh }",
+             padding: 1vmax; top: 2vw; row-gap: 3vh; flex-basis: 25vw }",
         );
         let refs = vec![&sheet];
         let div = find_first_by_name(&document, "div").expect("div");
@@ -1618,6 +1674,7 @@ mod tests {
         };
         let style = cascade_in(&document, div, &refs, None, None, Some(viewport));
         assert_eq!(style.width, SizeValue::Length(400.0), "50vw = 400px");
+        assert_eq!(style.flex_basis, SizeValue::Length(200.0), "25vw = 200px");
         assert_eq!(style.min_height, SizeValue::Length(60.0), "10vh = 60px");
         assert_eq!(
             style.margin.top,
