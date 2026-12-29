@@ -84,7 +84,7 @@ jobs:
             libxrandr-dev libdbus-1-dev libdrm-dev libgbm-dev \
             libegl1-mesa-dev libgles2-mesa-dev libfontconfig1-dev \
             vulkan-tools libvulkan-dev \
-            fonts-noto-cjk xvfb xauth xdotool strace mesa-vulkan-drivers libxkbcommon-x11-0
+            fonts-noto-cjk xvfb xauth xdotool imagemagick strace mesa-vulkan-drivers libxkbcommon-x11-0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Verify Linux namespace and syscall enforcement before the workspace build
@@ -144,7 +144,7 @@ jobs:
       - name: Check both engines from an unpacked native archive
         run: python tools/package.py --debug
 
-      - name: Verify Linux isolation, font reuse, retry and eviction in the native window
+      - name: Verify Linux isolation, sRGB pixels, rem layout and font caching in the native window
         if: runner.os == 'Linux'
         shell: bash
         timeout-minutes: 10

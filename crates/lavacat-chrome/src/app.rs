@@ -97,8 +97,7 @@ struct Gpu {
     surface: wgpu::Surface<'static>,
     surface_format: wgpu::TextureFormat,
     bind_group_layout: wgpu::BindGroupLayout,
-    pipeline_rgba: wgpu::RenderPipeline,
-    pipeline_bgra: wgpu::RenderPipeline,
+    pipeline: wgpu::RenderPipeline,
     texture: Option<(wgpu::Texture, [u32; 2])>,
     /// 行对齐 staging 缓冲（M6）：键 (宽, 高, padded 步幅) 命中时复用
     /// 分配，不每帧重建。
@@ -935,6 +934,17 @@ impl ApplicationHandler<BackgroundEvent> for BrowserApp {
     }
 }
 
+/// Pixmap 是已编码的 sRGB RGBA8。只有写入 sRGB surface 时，纹理读取
+/// 才要先解码到线性值，抵消渲染目标的自动编码（WebGPU §Texture Formats）。
+/// RGBA / BGRA 的字节排列由附件格式处理，片元输出始终按 RGBA 传递。
+fn page_texture_format(surface: wgpu::TextureFormat) -> wgpu::TextureFormat {
+    if surface.is_srgb() {
+        wgpu::TextureFormat::Rgba8UnormSrgb
+    } else {
+        wgpu::TextureFormat::Rgba8Unorm
+    }
+}
+
 impl Gpu {
     /// 初始化 wgpu 资源并配置 surface。
     fn new(window: Arc<Window>) -> Result<Self, String> {
@@ -959,7 +969,7 @@ impl Gpu {
         .map_err(|error| error.to_string())?;
 
         let capabilities = surface.get_capabilities(&adapter);
-        // 优先 Rgba8Unorm（与 Pixmap 字节序一致），否则 Bgra8Unorm + 着色器换色
+        // 优先直接传递像素值，否则使用平台首选的 surface 格式。
         let surface_format = if capabilities
             .formats
             .contains(&wgpu::TextureFormat::Rgba8Unorm)
@@ -991,36 +1001,31 @@ impl Gpu {
             bind_group_layouts: &[Some(&bind_group_layout)],
             immediate_size: 0,
         });
-        // 两个变体：直出 RGBA / 换色 BGRA
-        let make_pipeline = |entry: &'static str| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("lavacat-blit-pipeline"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: surface_format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let pipeline_rgba = make_pipeline("fs_main");
-        let pipeline_bgra = make_pipeline("fs_main_bgra");
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("lavacat-blit-pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: surface_format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
 
         Ok(Self {
             device,
@@ -1028,8 +1033,7 @@ impl Gpu {
             surface,
             surface_format,
             bind_group_layout,
-            pipeline_rgba,
-            pipeline_bgra,
+            pipeline,
             texture: None,
             staging_cache: None,
         })
@@ -1074,7 +1078,7 @@ impl Gpu {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    format: page_texture_format(self.surface_format),
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
                 });
@@ -1150,11 +1154,6 @@ impl Gpu {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("lavacat-frame"),
             });
-        let pipeline = if self.surface_format == wgpu::TextureFormat::Bgra8Unorm {
-            &self.pipeline_bgra
-        } else {
-            &self.pipeline_rgba
-        };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("lavacat-present"),
@@ -1169,7 +1168,7 @@ impl Gpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(pipeline);
+            pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -1373,14 +1372,6 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {{
     let coords = clamp(vec2<i32>(position.xy), vec2<i32>(0), dims - vec2<i32>(1));
     return textureLoad(page_texture, coords, 0);
 }}
-
-@fragment
-fn fs_main_bgra(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {{
-    let dims = vec2<i32>(textureDimensions(page_texture, 0));
-    let coords = clamp(vec2<i32>(position.xy), vec2<i32>(0), dims - vec2<i32>(1));
-    let color = textureLoad(page_texture, coords, 0);
-    return vec4<f32>(color.b, color.g, color.r, color.a);
-}}
 ",
         a[0], a[1], b[0], b[1], c[0], c[1],
     )
@@ -1388,7 +1379,18 @@ fn fs_main_bgra(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 
 #[cfg(test)]
 mod tests {
-    use super::{FULLSCREEN_TRIANGLE, pad_rows};
+    use super::{FULLSCREEN_TRIANGLE, pad_rows, page_texture_format};
+
+    #[test]
+    fn page_upload_matches_surface_transfer_and_keeps_rgba_byte_order() {
+        use wgpu::TextureFormat::{Bgra8Unorm, Bgra8UnormSrgb, Rgba8Unorm, Rgba8UnormSrgb};
+        for surface in [Rgba8Unorm, Bgra8Unorm] {
+            assert_eq!(page_texture_format(surface), Rgba8Unorm);
+        }
+        for surface in [Rgba8UnormSrgb, Bgra8UnormSrgb] {
+            assert_eq!(page_texture_format(surface), Rgba8UnormSrgb);
+        }
+    }
 
     /// 点是否在三角形内（叉积符号一致法）。
     fn in_triangle(points: [[f32; 2]; 3], p: [f32; 2]) -> bool {

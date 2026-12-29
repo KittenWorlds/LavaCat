@@ -243,6 +243,41 @@ def check_local(browser, window):
     print("T6: local JS ran, cross-origin redirect received zero requests", flush=True)
 
 
+def check_box_pixels(browser, window):
+    # CSS-2. Check the presented X11 image after the page's RGBA8 frame
+    # has passed through the browser's wgpu surface, including BGRA layouts.
+    address(SITE + "/platform/rem-box.html")
+    ready(lambda: "rem 盒" in xdo("getwindowname", window), browser, "CSS-2")
+
+    def painted(unit):
+        pixels = subprocess.check_output(
+            ["import", "-window", window, "-crop", "448x360+0+0", "-depth", "8", "rgb:-"],
+            timeout=5,
+        )
+        stride = 448 * 3
+        if len(pixels) != stride * 360:
+            raise AssertionError("expected a 448x360 RGB crop")
+        # The two rows are independently styled with rem and px. Check
+        # solid fills only, without font edges or antialiased corners.
+        pale = bytes.fromhex("d5f1fc")
+        block = bytes.fromhex("142b39") * (11 * unit // 2)
+        pad = pale * (unit // 2)
+        band = pad + block + pale * unit + block + pad
+        left = 3 * (24 + unit)
+        rows = [y for y in range(360) if pixels.startswith(band, y * stride + left)]
+        if not rows:
+            return False
+        top = rows[0]
+        expected = [top + offset + i for offset in (0, 3 * unit) for i in range(2 * unit)]
+        return rows == expected and bytes.fromhex("115b84") * 80 in pixels
+
+    for unit in (20, 24):
+        if unit == 24:
+            xdo("mousemove", "--window", window, "48", "76", "click", "1")
+        ready(lambda: painted(unit), browser, f"CSS-2 sRGB colors and {unit}px gap")
+    print("CSS-2: presented sRGB colors and rem/px rows at 20px and 24px", flush=True)
+
+
 def check(browser, window):
     def visit(path, title, *, refresh=False):
         before = stats().get(path, 0)
@@ -305,6 +340,7 @@ def main():
         check_local(browser, window)
         check_isolation(browser)
         check_recovery(browser, window)
+        check_box_pixels(browser, window)
         check(browser, window)
 
 
