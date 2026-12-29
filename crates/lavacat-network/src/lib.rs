@@ -1087,6 +1087,44 @@ mod tests {
 mod resolve_tests {
     use super::*;
 
+    /// URL §4.7 and the browser origin decision (#29). These are partition
+    /// keys only. A valid key does not grant network or credential access.
+    #[test]
+    fn document_origin_canonicalizes_only_anonymous_http_tuples() {
+        let key = |s: &str| Url::parse(s).unwrap().anonymous_http_origin();
+        for (input, expected) in [
+            ("HTTPS://ExAmPlE.test:443/a?q#frag", "https://example.test"),
+            ("http://example.test:80/", "http://example.test"),
+            ("https://example.test:8443/", "https://example.test:8443"),
+            ("https://bücher.test/", "https://xn--bcher-kva.test"),
+            ("http://[0:0:0:0:0:0:0:1]:8080/", "http://[::1]:8080"),
+        ] {
+            assert_eq!(key(input).as_deref(), Some(expected), "{input}");
+            assert_eq!(key(expected), key(input));
+        }
+        let origin = key("https://example.test");
+        for different in [
+            "http://example.test",
+            "https://example.test:444",
+            "https://sub.example.test",
+            "https://example.test.other.test",
+            "https://example.test.",
+        ] {
+            assert_ne!(origin, key(different), "{different}");
+        }
+        for denied in [
+            "about:blank",
+            "data:text/plain,hello",
+            "file:///tmp/doc",
+            "blob:https://example.test/id",
+            "ws://example.test",
+            "https://user@example.test",
+            "https://user:password@example.test",
+        ] {
+            assert_eq!(key(denied), None, "{denied}");
+        }
+    }
+
     /// 相对路径按 URL 标准解析（WHATWG basic URL parsing）。
     #[test]
     fn resolve_handles_relative_paths() {
