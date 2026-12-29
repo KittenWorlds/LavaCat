@@ -173,6 +173,20 @@ cargo build --locked -p lavacat-chrome --no-default-features --features window -
 xvfb-run -a -s "-screen 0 1280x960x24 -nolisten tcp" python3 tools/acceptance/font-window.py target/debug/lavacat
 ```
 
+## #26 T8 固定输入与离线恢复
+
+下例复用三平台 CI 的进程测试入口。样本由测试在内存生成，无需外网或验收站。
+
+```sh
+cargo test --locked -p lavacat-jsrunner --features process-tests --test process input_recovery::
+```
+
+QuickJS 和 Boa 分别加载包含超深子树、64 KiB 属性和无效 CSS 声明的文档。
+损坏的 PNG 与字体各由浏览器代理返回一次。验收检查深度截断、后续有效样式、
+属性末尾字符引用与可见文字。主动结束子进程后，检查点应在新进程中恢复，
+按键仍更新文字，资源没有重复请求，下一次导航和心跳正常。Linux 严格模式
+需预先设置 `LAVACAT_REQUIRE_LINUX_SANDBOX=1`。该用例只覆盖列出的固定输入。
+
 ## 已知缺陷 / 偏差（验收时不要误判为新问题）
 
 1. **302 后相对链接基准缺陷——已在批次 1 修复（chrome 0.1.31）**：

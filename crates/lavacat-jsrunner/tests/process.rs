@@ -1,4 +1,8 @@
 #![cfg(feature = "process-tests")]
+
+#[path = "process/input_recovery.rs"]
+mod input_recovery;
+
 use lavacat_jsrunner::{Isolation, RunnerController};
 use std::time::Duration;
 fn executable() -> &'static str {
