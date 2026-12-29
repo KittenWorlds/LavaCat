@@ -41,10 +41,8 @@ jobs:
         include:
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            ext: ""
           - os: windows-2022
             target: x86_64-pc-windows-msvc
-            ext: ".exe"
     steps:
       - uses: actions/checkout@v4
 
@@ -68,24 +66,10 @@ jobs:
 
       # 发布前确保该提交测试全绿（lavacat-chrome 测试为无头逻辑测试，无需窗口）
       - name: Test
-        run: cargo test --workspace --target ${{ matrix.target }}
+        run: cargo test --locked --workspace --target ${{ matrix.target }}
 
-      - name: Build release binary
-        run: cargo build --release --bin lavacat --target ${{ matrix.target }}
-
-      - name: Package (tar.gz + sha256)
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          BIN="lavacat${{ matrix.ext }}"
-          SRC="target/${{ matrix.target }}/release/$BIN"
-          # Linux 额外剥离符号（Windows 由 [profile.release] strip=true 处理）
-          if [ "${{ matrix.os }}" = "ubuntu-22.04" ]; then
-            strip "$SRC"
-          fi
-          tar -czf "dist/lavacat-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" "$BIN"
-          sha256sum "dist/lavacat-${{ matrix.target }}.tar.gz" > "dist/lavacat-${{ matrix.target }}.tar.gz.sha256"
+      - name: Build and test the unpacked native distribution
+        run: python tools/package.py --target ${{ matrix.target }} --output dist
 
       - uses: actions/upload-artifact@v4
         with:
@@ -112,8 +96,11 @@ jobs:
         with:
           tool: cargo-about
 
-      - name: Generate dependency license report (cargo-about)
-        run: cargo about generate about.hbs -o dependencies.html
+      - name: Generate dependency license texts and attribution notes
+        run: |
+          cargo about generate --all-features --format json -o /tmp/lavacat-about.json
+          cargo about generate --all-features about.hbs -o dependencies.html
+          python tools/licenses/inject-notes.py /tmp/lavacat-about.json dependencies.html
 
       - name: Determine release tag
         id: tag

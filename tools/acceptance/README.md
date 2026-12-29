@@ -151,7 +151,21 @@ strace，脚本只输出空白探针的系统调用名与结果，保留原失�
 T5 步骤通过 Python 的 `resource.prlimit` 核对五项内核限额，仅将本次
 窗口的已验证测试页面 RSS 上限降至 1 MiB。监督进程应回收该页面，浏览器
 应从检查点恢复，页面计数从 1 继续到 2，验收服务器不再收到该页面请求。
-发布包可追加 `--release`，只测明确指定回环源后仍然零请求和内部页隔离。
+对已解包的 Linux 发行目录追加 `--release`。脚本验证明确指定回环源后仍为
+零请求、内部页隔离生效，并检查 F6 两次切换时实际运行的程序分别来自同一
+发行目录的 QuickJS、Boa、QuickJS。下例仅构建和测试本地文件。
+
+```bash
+python3 tools/package.py
+cd .workbuddy/dist
+sha256sum -c lavacat-x86_64-unknown-linux-gnu.tar.gz.sha256
+installed=$(mktemp -d)
+tar -xzf lavacat-x86_64-unknown-linux-gnu.tar.gz -C "$installed"
+cd ../..
+xvfb-run -a -s "-screen 0 1280x960x24 -nolisten tcp" python3 tools/acceptance/font-window.py "$installed/lavacat" --release
+```
+
+开发构建跑完整的调试验收。
 
 ```bash
 cargo build --locked -p lavacat-chrome --no-default-features --features window --bin lavacat

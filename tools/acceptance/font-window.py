@@ -185,6 +185,25 @@ def start(stack, executable, origin):
     return browser, window
 
 
+def check_installed(browser, executable):
+    # Only inspect this window's own verified descendants. No development
+    # fallback executable may satisfy the installed-package smoke test.
+    def running(engine):
+        active = pages(browser)
+        if len(active) != 1:
+            return False
+        pid = next(iter(active))
+        argv0 = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0", 1)[0]
+        expected = executable.parent / "runners" / f"lavacat-jsrunner-{engine}"
+        return argv0 == os.fsencode(expected)
+
+    ready(lambda: running("quickjs"), browser, "installed QuickJS")
+    for engine in ("boa", "quickjs"):
+        xdo("key", "--clearmodifiers", "F6")
+        ready(lambda: running(engine), browser, f"installed {engine}")
+    print("Package: verified installed QuickJS -> Boa -> QuickJS", flush=True)
+
+
 def check_closed(executable, origin=None):
     with ExitStack() as stack:
         browser, window = start(stack, executable, origin)
@@ -197,6 +216,8 @@ def check_closed(executable, origin=None):
             raise AssertionError("closed browser contacted the test site")
         ready(lambda: pages(browser), browser, "verified internal document")
         print("T6: navigation rejected before HTTP", flush=True)
+        if origin is not None:
+            check_installed(browser, executable)
 
 
 def check_local(browser, window):

@@ -139,6 +139,9 @@ jobs:
             exit 1
           fi
 
+      - name: Check both engines from an unpacked native archive
+        run: python tools/package.py --debug
+
       - name: Verify Linux isolation, font reuse, retry and eviction in the native window
         if: runner.os == 'Linux'
         shell: bash

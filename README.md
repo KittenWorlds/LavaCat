@@ -124,15 +124,23 @@ node tools/acceptance/server.cjs               # http://127.0.0.1:8472
 
 仓库通过 GitHub Actions 进行持续集成与发布，行为基准见 [`AGENTS.md`](AGENTS.md)。
 
-- **CI**（`.github/workflows/ci.yml`）：推送 `main` 或开 PR 时运行
+- **CI**（`.github/workflows/ci.yml`）：向分支推送或向 main 开 PR 时运行
   `cargo fmt --check`、`cargo clippy -D warnings`、三平台（Linux/macOS/Windows）
   `cargo test`、`cargo deny check`、`cargo about` 与 MSRV(1.90) 校验。
 - **Release**（`.github/workflows/release.yml`）：推送 `v*` 标签（或手动
-  `workflow_dispatch`）时，在原生 runner 上构建 `lavacat` 二进制（Linux x86_64 /
-  Windows x86_64），打包为 `tar.gz` 并附 `sha256`，连同 `dependencies.html`
-  许可证清单一起发布为 GitHub Release。
+  `workflow_dispatch`）时，在 Linux x86_64 和 Windows x86_64 上分别构建窗口、
+  QuickJS 和 Boa，核验解包后的页面进程，再将 `tar.gz`、SHA-256 和
+  `dependencies.html` 许可证清单作为 GitHub Release 制品。
 - **Bench**（`.github/workflows/bench.yml`）：手动触发，跑管线性能基准并产出
   机器无关回归断言（resize 合帧、滚动零 emit、整形调用计数）。
+
+### 本地打包与核验
+
+在目标平台运行 `python tools/package.py`，产物位于 `.workbuddy/dist/`。
+该命令只做本地构建与验收。解包时保留窗口程序旁的 `runners/`，其中包含
+两个引擎及各自的 `.runner.json` 清单。可用 F6 切换引擎，用 F12 查看引擎和
+进程号。参见[发行目录契约](docs/decisions/2026-12-18-runner-packages.md)。
+包内不含独立媒体解码器或 FFmpeg，相关要求见[原生媒体分发说明](docs/media-native-dependencies.md)。
 
 ### 发版步骤
 

@@ -43,3 +43,31 @@ All three crates already appear in Cargo.lock. The change adds no new
 transitive packages. cargo-deny checks all features. Tests cover different
 version components, profile changes, missing capabilities, a binary swapped
 after discovery and a version that disagrees with the actual hello.
+
+## Native archive verification (#4 / #26)
+
+Run `python tools/package.py` at the repository root. This is a local build.
+It writes a compressed archive and its adjacent checksum to
+`.workbuddy/dist`. A native build job can check its host with
+`--target <triple>` and select an output directory with `--output`. The
+script runs the built executables, so it requires the target OS and its normal
+runtime prerequisites. `--debug` produces a separately named CI smoke package.
+
+Build the window with only `window`, then each fixed-engine service separately.
+The release profile strips the executables before the manifest command runs.
+Cargo reports the actual paths, including custom target directories. The root
+contains `lavacat` and a `runners/` subdirectory with both executables and
+their manifests. Windows uses `.exe` and `.exe.runner.json` respectively.
+No other files from a previous build are copied.
+
+Before moving the archive to its destination, unpack it in a temporary directory.
+The installed-package test uses the browser catalog to check both mode choices,
+the ABI, version, capabilities and file digests. It verifies each process hello,
+executes a local script, checks text in the resulting layout and sends a health
+probe. Linux requires the same OS isolation as a window. Other platforms use
+only the trusted local fixture. The [window test](../../tools/acceptance/README.md)
+also checks both F6 switches on an installed Linux build.
+
+This package covers the window and page services. Native media distribution
+requires the separate [FFmpeg source, license, security and playback checks](../media-native-dependencies.md).
+The package does not include the optional decoder or FFmpeg libraries.
