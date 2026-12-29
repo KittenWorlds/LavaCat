@@ -25,14 +25,14 @@
   {
     "path": "dom/events/Event-constructors.any.js",
     "sha256": "860c64f2813cc3e31547aeb49f0a56ec9dde1e1bdfe0a4be7d94155bfbc1028b",
-    "expected": "AAPAAAPPPPPPPR",
-    "reason": "第 1、2、6 项构造器未检查 new 和必需参数，第 4、5 项事件属性缺失，第 14 项缺少 CustomEvent"
+    "expected": "PPPAAPPPPPPPPR",
+    "reason": "第 4、5 项事件属性缺失，第 14 项缺少 CustomEvent"
   },
   {
     "path": "dom/events/Event-dispatch-order-at-target.html",
     "sha256": "d72bc5e562a1a77d3ff3d99b012deea151d6f0c5f9528297d7d8d39eb17b1321",
     "expected": "A",
-    "reason": "监听器中的 Event.AT_TARGET 常量缺失"
+    "reason": "目标阶段按注册顺序混合调用，未先调用捕获监听器"
   },
   {
     "path": "css/selectors/first-child.html",

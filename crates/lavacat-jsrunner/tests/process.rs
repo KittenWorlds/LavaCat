@@ -27,6 +27,61 @@ fn controller() -> RunnerController {
 }
 
 #[test]
+fn event_constructor_and_phase_constants_are_shared_by_both_engines() {
+    for binary in [executable(), env!("CARGO_BIN_EXE_lavacat-jsrunner-boa")] {
+        let mut runner = launch(binary, 15);
+        runner
+            .create_context("<!doctype html><div id='target'></div>", "")
+            .unwrap();
+        runner
+            .evaluate(
+                r#"
+            function mustThrow(fn) {
+                try { fn(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+                throw Error("expected TypeError");
+            }
+            mustThrow(() => Event("trigger"));
+            mustThrow(() => new Event());
+            mustThrow(() => new Event(Symbol()));
+            mustThrow(() => new Event("trigger", false));
+            const seen = [];
+            const ev = new Event({toString() { seen.push("type"); return "trigger"; }}, {
+                get bubbles() { seen.push("bubbles"); return 1; },
+                get cancelable() { seen.push("cancelable"); return 0; }
+            });
+            if (seen.join(",") !== "type,bubbles,cancelable" || ev.type !== "trigger" ||
+                !ev.bubbles || ev.cancelable || !(ev instanceof Event)) throw Error("conversion");
+            if (new Event(undefined, null).type !== "undefined") throw Error("explicit undefined");
+            class Derived extends Event {}
+            if (!(new Derived("trigger") instanceof Derived)) throw Error("subclass");
+            const names = ["NONE", "CAPTURING_PHASE", "AT_TARGET", "BUBBLING_PHASE"];
+            names.forEach((name, value) => {
+                for (const holder of [Event, Event.prototype]) {
+                    const d = Object.getOwnPropertyDescriptor(holder, name);
+                    if (!d || !d.enumerable || d.writable || d.configurable || d.value !== value)
+                        throw Error("incorrect descriptor " + name);
+                }
+                if (ev[name] !== value) throw Error("missing constant " + name);
+            });
+            const target = document.getElementById("target");
+            const phases = [];
+            function check(e) {
+                if (!(e instanceof Event)) throw Error("missing listener prototype");
+                phases.push(e.eventPhase);
+            }
+            document.body.addEventListener("trigger", check, true);
+            target.addEventListener("trigger", check);
+            document.body.addEventListener("trigger", check);
+            target.dispatchEvent(ev);
+            if (phases.join(",") !== "1,2,3") throw Error("capture, target, bubble");
+        "#,
+            )
+            .unwrap();
+        runner.heartbeat().unwrap();
+    }
+}
+
+#[test]
 fn an_abi_compatible_peer_claiming_isolation_is_insufficient() {
     assert!(
         RunnerController::spawn_with_isolation(

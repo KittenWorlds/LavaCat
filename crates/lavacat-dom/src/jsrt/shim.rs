@@ -8,7 +8,8 @@
 //!   对象，行为与 DOM 一致。
 //! - 事件对象是门面（type/bubbles/cancelable/eventPhase/defaultPrevented/
 //!   target/currentTarget + 三个干预方法，T4 补面）；`new Event(type, init)`
-//!   构造器已接入（T4），init 只读 bubbles/cancelable；无 trusted、无
+//!   构造器检查 new、类型转换与初始化字典，四个阶段常量由接口和原型提供。
+//!   init 只读 bubbles/cancelable；无 trusted、无
 //!   EventTarget 基类构造器、事件无 composed/path 语义。
 //!   `dispatchEvent` 接受字符串类型、`new Event` 门面或 `{ type, ... }` 对象。
 //! - 无 `createTextNode` / `createDocumentFragment` / `importNode`；
@@ -34,9 +35,10 @@ function __msg(e) {
 }
 function __store(fn) { __fns.push(fn); return __fns.length - 1; }
 
-function __make_event(type, bubbles, cancelable, flags) {
+function __make_event(type, bubbles, cancelable, flags, prototype = __Event.prototype) {
   flags = flags || { prevented: false };
   return {
+    __proto__: prototype,
     type: type,
     bubbles: bubbles,
     cancelable: cancelable,
@@ -180,10 +182,28 @@ Object.defineProperty(document, "head", {
   },
 });
 
-globalThis.Event = function (type, init) {
-  init = init || {};
-  return __make_event(String(type), !!(init && init.bubbles), !!(init && init.cancelable));
+// DOM §2.2, Web IDL §3.8. Class construction enforces the new requirement.
+// Convert the required DOMString before accessing dictionary members.
+const __Event = class Event {
+  constructor(type, init = undefined) {
+    if (arguments.length === 0 || typeof type === "symbol") {
+      throw new TypeError("Event requires a string type");
+    }
+    type = String(type);
+    if (init != null && typeof init !== "object" && typeof init !== "function") {
+      throw new TypeError("EventInit must be a dictionary");
+    }
+    const bubbles = !!(init && init.bubbles);
+    const cancelable = !!(init && init.cancelable);
+    return __make_event(type, bubbles, cancelable, undefined, Object.getPrototypeOf(this));
+  }
 };
+["NONE", "CAPTURING_PHASE", "AT_TARGET", "BUBBLING_PHASE"].forEach((name, value) => {
+  for (const holder of [__Event, __Event.prototype]) {
+    Object.defineProperty(holder, name, { value, enumerable: true });
+  }
+});
+globalThis.Event = __Event;
 
 function setTimeout(fn, delay) {
   if (typeof fn !== "function") throw new TypeError("setTimeout requires a function");

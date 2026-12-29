@@ -256,5 +256,5 @@ fn platform_wpt() {
     eprintln!("总计 {passed}/{total} 通过");
     assert!(mismatches.is_empty(), "{mismatches:#?}");
     assert_eq!(total, 63);
-    assert!(passed >= 41, "minimum pinned results");
+    assert!(passed >= 47, "minimum pinned results");
 }
