@@ -276,6 +276,60 @@ fn event_state_and_custom_detail_stay_in_the_originating_realm() {
 }
 
 #[test]
+fn query_selector_all_returns_a_static_scoped_node_list() {
+    for binary in [executable(), env!("CARGO_BIN_EXE_lavacat-jsrunner-boa")] {
+        let mut runner = launch(binary, 15);
+        runner
+            .create_context("<!doctype html><main id='m'><b id='a'>a</b><p><i></i></p><b id='b'></b></main><b id='c'></b>", "")
+            .unwrap();
+        runner
+            .evaluate(
+                r##"
+            const root = document.getElementById("m");
+            const a = document.getElementById("a"), b = document.getElementById("b");
+            const list = root.querySelectorAll(["#b", "b", "#a"]);
+            if (!(list instanceof NodeList) || Array.isArray(list) || list.length !== 2 ||
+                list[0] !== a || list[1] !== b || list[2] !== undefined ||
+                list.item(1) !== b || list.item(2) !== null || list.item(-1) !== null ||
+                list.item(4294967296) !== a || list.item("1") !== b)
+                throw Error("order, deduplication or item");
+            if (Reflect.set(list, "length", 0) || Reflect.set(list, "0", b))
+                throw Error("mutable list");
+            if ([...list.keys()].join() !== "0,1" || [...list.values()][1] !== b ||
+                [...list.entries()][1][0] !== 1 || [...list][0] !== a)
+                throw Error("iterator");
+            const seen = [];
+            list.forEach(function(node, index, source) {
+                if (this !== root || source !== list || source[index] !== node) throw Error("receiver");
+                seen.push(node.id);
+                node.remove();
+            }, root);
+            if (seen.join() !== "a,b" || list.length !== 2 || list[0] !== a ||
+                root.querySelectorAll("b").length || document.querySelectorAll("b").length !== 1 ||
+                root.querySelectorAll(":scope > *").length !== 1 ||
+                root.querySelectorAll("body i")[0] !== root.querySelector("i"))
+                throw Error("static snapshot or scope");
+            a.id = "changed";
+            if (list.item(0).id !== "changed") throw Error("node identity");
+            const empty = document.createElement("section");
+            for (const el of [document, root, empty]) {
+                try { el.querySelectorAll("i, .-123"); throw Error("accepted invalid selector"); }
+                catch (e) { if (!(e instanceof DOMException) || e.name !== "SyntaxError") throw e; }
+                if (el.querySelectorAll(".missing").item(0) !== null) throw Error("empty");
+            }
+            for (const invalid of [() => new NodeList(), () => list.item(),
+                                  () => root.querySelectorAll(), () => document.querySelectorAll(Symbol())]) {
+                try { invalid(); throw Error("missing TypeError"); }
+                catch (e) { if (!(e instanceof TypeError)) throw e; }
+            }
+        "##,
+            )
+            .unwrap();
+        runner.heartbeat().unwrap();
+    }
+}
+
+#[test]
 fn an_abi_compatible_peer_claiming_isolation_is_insufficient() {
     assert!(
         RunnerController::spawn_with_isolation(

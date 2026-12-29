@@ -48,6 +48,14 @@ fn failure(e: impl std::fmt::Display) -> ScriptError {
 fn binding_error(e: JsrtError) -> JsError {
     JsNativeError::typ().with_message(e.to_string()).into()
 }
+fn selector_error(error: JsrtError) -> JsError {
+    match error {
+        JsrtError::Binding(lavacat_dom::BindingError::InvalidArgument) => JsNativeError::syntax()
+            .with_message("invalid selector")
+            .into(),
+        other => binding_error(other),
+    }
+}
 fn invalid() -> JsError {
     JsNativeError::typ()
         .with_message("Invalid DOM binding input")
@@ -101,6 +109,7 @@ const FUNCTIONS: &[&str] = &[
     "document_element",
     "get_element_by_id",
     "query_selector",
+    "query_selector_all",
     "get_computed_style",
     "add_event_listener",
     "remove_event_listener",
@@ -315,14 +324,13 @@ fn binding(op: &str, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             return registry
                 .query_selector(gate, node(0)?, &string(1)?)
                 .map(optional_node)
-                .map_err(|error| match error {
-                    JsrtError::Binding(lavacat_dom::BindingError::InvalidArgument) => {
-                        JsNativeError::syntax()
-                            .with_message("invalid selector")
-                            .into()
-                    }
-                    other => binding_error(other),
-                });
+                .map_err(selector_error);
+        }
+        "query_selector_all" => {
+            let nodes = registry
+                .query_selector_all(gate, node(0)?, &string(1)?)
+                .map_err(selector_error)?;
+            return Ok(JsArray::from_iter(nodes.into_iter().map(node_value), ctx).into());
         }
         "get_computed_style" => {
             let properties = registry

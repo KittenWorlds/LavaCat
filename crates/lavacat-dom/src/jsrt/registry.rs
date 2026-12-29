@@ -40,9 +40,9 @@ use crate::{Document, NodeId};
 pub type QuerySelectorHook = Box<dyn Fn(&Document, NodeId, &str) -> Option<NodeId>>;
 
 /// DOM [scope-match](https://dom.spec.whatwg.org/#scope-match-a-selectors-string)
-/// 的首个命中。无效选择器返回 [`BindingError::InvalidArgument`]，与零命中区分。
-pub type FallibleQuerySelectorHook =
-    Box<dyn Fn(&Document, NodeId, &str) -> Result<Option<NodeId>, BindingError>>;
+/// 的首个命中或树序快照。无效选择器返回 [`BindingError::InvalidArgument`]。
+pub type FallibleQuerySelectorHook<T = Option<NodeId>> =
+    Box<dyn Fn(&Document, NodeId, &str) -> Result<T, BindingError>>;
 
 /// getComputedStyle 注入钩子：返回元素的计算样式快照（属性名 → 值，序对顺序
 /// 即迭代序）。由 chrome 装配级联只读快照，测试可注入桩。
@@ -496,19 +496,41 @@ impl DomRegistry {
         scope: NodeId,
         selector: &str,
     ) -> Result<Option<NodeId>, JsrtError> {
-        {
-            let doc = gate.document()?;
-            if doc.node(scope).is_none() {
-                return Err(BindingError::NotFound.into());
-            }
-        }
         let state = gate.borrow_state("query_selector")?;
-        let Some(hook) = state.query_selector.as_ref() else {
-            return Err(BindingError::HookUnavailable.into());
-        };
+        Self::query(gate, scope, selector, state.query_selector.as_ref())
+    }
+
+    /// DOM [querySelectorAll](https://dom.spec.whatwg.org/#dom-parentnode-queryselectorall)
+    /// 返回当前文档中匹配后代的静态快照，结果按树序排列。
+    ///
+    /// # Errors
+    ///
+    /// 选择器无效、目标缺失或钩子未装配见 [`BindingError`]，借用冲突见
+    /// [`JsrtError::Reentrant`]。
+    pub fn query_selector_all(
+        &self,
+        gate: &JsrtGate,
+        scope: NodeId,
+        selector: &str,
+    ) -> Result<Vec<NodeId>, JsrtError> {
+        let state = gate.borrow_state("query_selector_all")?;
+        Self::query(gate, scope, selector, state.query_selector_all.as_ref())
+    }
+
+    fn query<T>(
+        gate: &JsrtGate,
+        scope: NodeId,
+        selector: &str,
+        hook: Option<&FallibleQuerySelectorHook<T>>,
+    ) -> Result<T, JsrtError> {
         let doc = gate.document()?;
+        if doc.node(scope).is_none() {
+            return Err(BindingError::NotFound.into());
+        }
+        let hook = hook.ok_or(BindingError::HookUnavailable)?;
         hook(&doc, scope, selector).map_err(Into::into)
     }
+
     /// `getComputedStyle`：经注入钩子取级联只读快照（属性序对）；元素校验后
     /// 调用，钩子未装配时报 [`BindingError::HookUnavailable`]。
     ///

@@ -2,8 +2,7 @@
   {
     "path": "dom/nodes/ParentNode-querySelector-argument-stringification.html",
     "sha256": "d16576463d2a98acd779e7557fa1568a9ec094b5a896fe9faaad1907ce21eca1",
-    "expected": "PTP",
-    "reason": "第 2 项缺少 Element.querySelectorAll"
+    "expected": "PPP"
   },
   {
     "path": "dom/nodes/ParentNode-querySelector-basic-has.html",
@@ -13,8 +12,7 @@
   {
     "path": "dom/nodes/ParentNode-querySelector-case-insensitive.html",
     "sha256": "dba508eb8c717cb39f8bba9da67237aca67ba0fa503b4cd3d0e6aa8777b07574",
-    "expected": "PT",
-    "reason": "第 2 项缺少 Document.querySelectorAll"
+    "expected": "PP"
   },
   {
     "path": "dom/nodes/ParentNode-querySelector-hyphen-prefix.html",

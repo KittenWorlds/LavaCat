@@ -184,6 +184,8 @@ pub(crate) struct RuntimeState {
     pub(crate) nesting: Option<u32>,
     /// querySelector 注入钩子（chrome T3 装配 / 测试注入）。
     pub(crate) query_selector: Option<FallibleQuerySelectorHook>,
+    /// querySelectorAll 返回静态节点列表，保持引擎类型不进入 DOM。
+    pub(crate) query_selector_all: Option<FallibleQuerySelectorHook<Vec<NodeId>>>,
     /// getComputedStyle 注入钩子（chrome T3 装配 / 测试注入）。
     pub(crate) get_computed_style: Option<GetComputedStyleHook>,
 }
@@ -201,6 +203,7 @@ impl RuntimeState {
             listeners: gate::ListenerTable::default(),
             nesting: None,
             query_selector: None,
+            query_selector_all: None,
             get_computed_style: None,
         }
     }
@@ -384,6 +387,11 @@ impl JsrtRuntime {
     /// 注入可区分语法错误与零命中的 DOM ParentNode.querySelector 钩子。
     pub fn set_fallible_query_selector_hook(&mut self, hook: FallibleQuerySelectorHook) {
         self.state.borrow_mut().query_selector = Some(hook);
+    }
+
+    /// 注入 DOM ParentNode.querySelectorAll 的树序快照钩子。
+    pub fn set_query_selector_all_hook(&mut self, hook: FallibleQuerySelectorHook<Vec<NodeId>>) {
+        self.state.borrow_mut().query_selector_all = Some(hook);
     }
 
     /// 注入 getComputedStyle 钩子（测试注入点；chrome T3 装配级联只读快照）。

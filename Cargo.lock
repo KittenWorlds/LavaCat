@@ -2303,7 +2303,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-dom"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "serde",
  "serde_json",
@@ -2320,7 +2320,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-jsrt-boa"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "boa_engine",
  "boa_gc",
@@ -2329,7 +2329,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-jsrt-rquickjs"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "lavacat-dom",
  "rquickjs",
@@ -2403,7 +2403,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-page"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "image",
  "lavacat-css",

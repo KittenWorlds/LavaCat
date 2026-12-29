@@ -38,6 +38,15 @@ fn throw(ctx: &Ctx<'_>, error: &JsrtError) -> rquickjs::Error {
     Exception::throw_message(ctx, &error.to_string())
 }
 
+fn selector_error(ctx: &Ctx<'_>, error: JsrtError) -> rquickjs::Error {
+    match error {
+        JsrtError::Binding(lavacat_dom::BindingError::InvalidArgument) => {
+            Exception::throw_syntax(ctx, "invalid selector")
+        }
+        other => throw(ctx, &other),
+    }
+}
+
 /// 在全局对象上注册全部 `__dom_*` 原生绑定（`gate` 克隆进各闭包；
 /// `write_slot` 供 `document.write` 捕获，T4）。
 pub fn register(context: &Context, gate: &JsrtGate, write_slot: &WriteSlot) -> JsResult<()> {
@@ -360,13 +369,25 @@ fn register_all<'js>(
             Function::new(
                 ctx.clone(),
                 move |ctx: Ctx<'js>, scope: i64, selector: String| -> JsResult<Option<i64>> {
-                    match REGISTRY.query_selector(&gate, node_id(scope), &selector) {
-                        Ok(found) => Ok(found.map(|id| id.index() as i64)),
-                        Err(JsrtError::Binding(lavacat_dom::BindingError::InvalidArgument)) => {
-                            Err(Exception::throw_syntax(&ctx, "invalid selector"))
-                        }
-                        Err(error) => Err(throw(&ctx, &error)),
-                    }
+                    REGISTRY
+                        .query_selector(&gate, node_id(scope), &selector)
+                        .map(|found| found.map(|id| id.index() as i64))
+                        .map_err(|error| selector_error(&ctx, error))
+                },
+            )?,
+        )?;
+    }
+    {
+        let gate = gate.clone();
+        globals.set(
+            "__dom_query_selector_all",
+            Function::new(
+                ctx.clone(),
+                move |ctx: Ctx<'js>, scope: i64, selector: String| -> JsResult<Vec<i64>> {
+                    REGISTRY
+                        .query_selector_all(&gate, node_id(scope), &selector)
+                        .map(|nodes| nodes.into_iter().map(|id| id.index() as i64).collect())
+                        .map_err(|error| selector_error(&ctx, error))
                 },
             )?,
         )?;

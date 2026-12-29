@@ -1,5 +1,5 @@
 //! 页面脚本编排（K5 T3）：[`ScriptHost`](lavacat_dom::ScriptHost) 装配、注入
-//! 钩子（querySelector / getComputedStyle——选择器匹配与级联快照由本层用
+//! 钩子（querySelector / querySelectorAll / getComputedStyle——选择器匹配与级联快照由本层用
 //! lavacat-css 提供）、事件间隙任务泵与「DOM 变更 → 重排」的脏位消费。
 //!
 //! 模块放在 crate 根而非 `app`（`app` 是 cfg(window) 的私有模块，winit
@@ -80,6 +80,11 @@ impl ScriptSession {
         jsrt.set_fallible_query_selector_hook(Box::new(|document, scope, selector| {
             lavacat_css::scoped_matches(selector, document, scope)
                 .map(|mut nodes| nodes.next())
+                .map_err(|_| BindingError::InvalidArgument)
+        }));
+        jsrt.set_query_selector_all_hook(Box::new(|document, scope, selector| {
+            lavacat_css::scoped_matches(selector, document, scope)
+                .map(Iterator::collect)
                 .map_err(|_| BindingError::InvalidArgument)
         }));
         jsrt.set_get_computed_style_hook(get_computed_style_hook(stylesheets));

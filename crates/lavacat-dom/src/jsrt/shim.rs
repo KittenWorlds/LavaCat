@@ -47,18 +47,54 @@ function __dom_eval(src, name) {
   }
 }
 
-// DOM ParentNode.querySelector. Exceptions from DOMString conversion
+// DOM §4.2.10.1. Each query captures membership once. Node wrappers still
+// refer to the live nodes, including after removal from their original tree.
+const __makeNodeList = (function () {
+  const lengths = new WeakMap();
+  class NodeList {
+    constructor() { throw new TypeError("Illegal constructor"); }
+    get length() {
+      if (!lengths.has(this)) throw new TypeError("Expected NodeList");
+      return lengths.get(this);
+    }
+    item(index) {
+      if (!arguments.length || !lengths.has(this)) throw new TypeError("Expected NodeList index");
+      index = index >>> 0;
+      return index < lengths.get(this) ? this[index] : null;
+    }
+    get [Symbol.toStringTag]() { return "NodeList"; }
+  }
+  // Web IDL value iterators use the corresponding Array prototype methods.
+  for (const key of ["entries", "forEach", "keys", "values", Symbol.iterator]) {
+    Object.defineProperty(NodeList.prototype, key, {
+      value: Array.prototype[key], writable: true, configurable: true,
+      enumerable: key !== Symbol.iterator
+    });
+  }
+  globalThis.NodeList = NodeList;
+  return function(ids) {
+    const result = Object.create(NodeList.prototype);
+    lengths.set(result, ids.length);
+    for (let i = 0; i < ids.length; ++i) {
+      Object.defineProperty(result, i, { value: __wrap(ids[i]), enumerable: true });
+    }
+    return result;
+  };
+})();
+
+// DOM ParentNode.querySelector(All). Exceptions from DOMString conversion
 // belong to the caller, only a parser error becomes a DOMException.
-function __querySelector(scope, args) {
+function __querySelector(scope, args, all = false) {
   if (!args.length || typeof args[0] === "symbol") throw new TypeError("selector required");
   const selector = String(args[0]);
   let node;
   try {
-    node = __dom_query_selector(scope, selector);
+    node = all ? __dom_query_selector_all(scope, selector) : __dom_query_selector(scope, selector);
   } catch (error) {
     if (error instanceof SyntaxError) throw new DOMException("Invalid selector", "SyntaxError");
     throw error;
   }
+  if (all) return __makeNodeList(node);
   return node == null ? null : __wrap(node);
 }
 
@@ -74,6 +110,7 @@ function __wrap(id) {
     removeEventListener: function (type, fn, capture) { return __unlisten(id, type, fn, capture); },
     dispatchEvent: function (ev) { return __dispatch(id, ev); },
     querySelector: function (sel) { return __querySelector(id, arguments); },
+    querySelectorAll: function (sel) { return __querySelector(id, arguments, true); },
   };
   Object.defineProperty(el, "textContent", {
     get: function () { var v = __dom_text_content(id); return v === undefined ? null : v; },
@@ -130,6 +167,7 @@ var document = {
   },
   writeln: function (text) { __dom_write(String(text) + "\n"); },
   querySelector: function (sel) { return __querySelector(0, arguments); },
+  querySelectorAll: function (sel) { return __querySelector(0, arguments, true); },
   getComputedStyle: function (el) { return __dom_get_computed_style(el.__node); },
   addEventListener: function (type, fn, capture) { return __listen(0, type, fn, capture); },
   removeEventListener: function (type, fn, capture) { return __unlisten(0, type, fn, capture); },
