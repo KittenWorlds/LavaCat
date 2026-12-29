@@ -136,7 +136,6 @@ impl ListenerTable {
                     && entry.type_ == event_type
                     && entry.callback.is_some()
                     && match filter {
-                        CaptureFilter::All => true,
                         CaptureFilter::CaptureOnly => entry.capture,
                         CaptureFilter::BubbleOnly => !entry.capture,
                     }
@@ -167,13 +166,11 @@ impl std::fmt::Debug for ListenerTable {
     }
 }
 
-/// 派发阶段对 capture 标志的过滤：capture 下行 / target 全部（注册序）/ bubble 上行。
+/// DOM §2.9：目标和祖先共用两轮过滤，目标两轮都报告 AtTarget。
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum CaptureFilter {
     /// capture 阶段：只触发 capture 登记条目。
     CaptureOnly,
-    /// target 阶段：capture 与非 capture 都触发、按注册序（DOM §2.9 invoke）。
-    All,
     /// bubble 阶段：只触发非 capture 条目。
     BubbleOnly,
 }
@@ -395,7 +392,20 @@ impl JsrtGate {
         }
         chain.reverse();
 
-        for &node in &chain {
+        let result = self.invoke_path(&chain, target, event, scope);
+        // 宿主仍需接收回调错误。即使提前返回，也要结束本次派发。
+        event.finish_dispatch();
+        result
+    }
+
+    fn invoke_path(
+        &self,
+        chain: &[NodeId],
+        target: NodeId,
+        event: &mut Event,
+        scope: Option<&dyn super::super::JsrtScope>,
+    ) -> Result<bool, JsrtError> {
+        for &node in chain {
             if event.is_propagation_stopped() {
                 break;
             }
@@ -404,7 +414,11 @@ impl JsrtGate {
         }
         if !event.is_propagation_stopped() {
             event.set_dispatch_phase(EventPhase::AtTarget);
-            self.invoke(target, event, scope, CaptureFilter::All, target)?;
+            // DOM §2.9：每轮 invoke 单独快照，捕获回调可改变第二轮的监听器。
+            self.invoke(target, event, scope, CaptureFilter::CaptureOnly, target)?;
+            if !event.is_propagation_stopped() {
+                self.invoke(target, event, scope, CaptureFilter::BubbleOnly, target)?;
+            }
         }
         if event.bubbles() {
             for &node in chain.iter().rev() {
@@ -415,7 +429,6 @@ impl JsrtGate {
                 self.invoke(node, event, scope, CaptureFilter::BubbleOnly, target)?;
             }
         }
-        event.set_dispatch_phase(EventPhase::None);
         Ok(!event.default_prevented())
     }
 

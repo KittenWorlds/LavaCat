@@ -297,6 +297,7 @@ fn listener_error_propagates_as_script_error() {
         .expect_err("listener error must propagate");
     let rendered = error.to_string();
     assert!(rendered.contains("listener-boom"), "error: {rendered}");
+    assert_eq!(event.event_phase(), lavacat_dom::EventPhase::None);
 }
 
 #[test]

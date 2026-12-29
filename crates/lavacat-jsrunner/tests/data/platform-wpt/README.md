@@ -15,13 +15,13 @@ cargo test --locked -p lavacat-jsrunner --features process-tests --test platform
 [集成测试](../../platform_wpt.rs) 在 Linux 上强制核验页面进程的操作系统隔离。
 Windows 和 macOS 采用当前受信嵌入模式，只运行已经审阅并校验摘要的本地输入。
 三平台均从 CI 的独立步骤进入。每个 DOM 文件分别交给 QuickJS-NG 和 Boa，
-每个 CSS 文件直接运行一次原生断言。首轮 41/63 项通过。下表记录当前基线，共 51/63 项通过。
+每个 CSS 文件直接运行一次原生断言。首轮 41/63 项通过。下表记录当前基线，共 53/63 项通过。
 此口径不能与完整 WPT 文件通过率或现有 HTML 比对相加。
 
 | 范围 | 检查内容 | 当前结果 |
 | --- | --- | ---: |
 | dom/nodes | 参数字符串化、:has()、不区分大小写的属性值、连字符前缀 | 每引擎 8/10 |
-| dom/events | 事件构造和目标阶段监听器顺序 | 每引擎 11/15 |
+| dom/events | 事件构造和目标阶段监听器顺序 | 每引擎 12/15 |
 | css/selectors | first-child 与 last-child 的十个目标，含文本、注释和元素兄弟 | 10/10 |
 | css/css-cascade | unset 对继承颜色、背景透明度及 display 的计算值 | 3/3 |
 

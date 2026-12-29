@@ -11,7 +11,7 @@
 //!   [`Document`](crate::Document) 侧的注册表容器——arena 节点不挂堆结构；
 //!   EventTarget 语义（add / remove / dispatch）由 `Document` 方法承载。
 //! - 传播（[`Document::dispatch`]）：capture 沿祖先链下行 → target → bubble
-//!   上行；target 上 capture 与非 capture 监听器都触发且按注册顺序；
+//!   上行；target 先调用捕获组再调用非捕获组，各组按注册顺序；
 //!   `bubbles=false` 停在 target。
 //! - 事件数据面见 [`data`] 模块；任务队列见 [`event_loop`] 模块。
 //!
@@ -25,8 +25,7 @@
 //!   转换为携带 UI Events 字段的事件，供脚本监听器读取。
 //! - 监听器不随节点从树中摘下而清理（游离节点按 DOM 语义保留监听器，随
 //!   `Document` 一起释放）。
-//! - 事件对象按单次派发使用：stop / canceled 标志不随派发重置（同规范），
-//!   复用同一对象再派发会携带旧标志。
+//! - 派发结束后清除 stop 标志，保留 canceled 标志（DOM §2.9）。
 //! - [`FocusEvent`] 仅类型面，无派发点（K10 焦点模型补）；无 pointer capture /
 //!   合成事件 / IME（本轮明确不做）。
 //! - 微任务队列已落地（`jsrt` feature）：DOM 微任务在 `EventLoop` 预留位上执行
@@ -67,7 +66,7 @@ pub enum EventPhase {
     None,
     /// 捕获阶段：祖先链下行，只触发 capture 监听器。
     Capturing,
-    /// 位于 target：capture 与非 capture 监听器都触发、按注册顺序。
+    /// 位于 target：先捕获后非捕获，两组看到相同阶段。
     AtTarget,
     /// 冒泡阶段：祖先链上行，只触发非 capture 监听器。
     Bubbling,
@@ -170,7 +169,7 @@ impl Event {
         Self::new(LOAD, false, false)
     }
 
-    /// 阻断事件向后续节点与阶段传播；当前节点已排到的剩余监听器照常触发
+    /// 阻断事件向后续节点与阶段传播；当前这次调用的同组剩余监听器照常触发
     /// （DOM Standard
     /// [stopPropagation](https://dom.spec.whatwg.org/#dom-event-stoppropagation)）。
     pub fn stop_propagation(&mut self) {
@@ -191,6 +190,13 @@ impl Event {
         if self.cancelable {
             self.default_prevented = true;
         }
+    }
+
+    /// DOM §2.9 派发收尾。取消默认动作的标志保留到下一次初始化。
+    pub(crate) fn finish_dispatch(&mut self) {
+        self.phase = EventPhase::None;
+        self.stop_propagation_flag = false;
+        self.stop_immediate_propagation_flag = false;
     }
 
     /// 传播停止标志（crate 内部：`jsrt` 模块的派发算法读取）。
@@ -252,7 +258,7 @@ struct ListenerEntry {
 ///
 /// 同一（节点，类型）下的条目保持注册顺序（DOM 的 event listener list 是
 /// 单条有序表），capture 标志记录在条目上——capture / bubble 阶段按标志过滤，
-/// target 阶段两种混序按同一注册顺序触发（DOM §2.9「invoke」）。事件类型作
+/// target 阶段先后调用这两组（DOM §2.9「invoke」）。事件类型作
 /// 哈希键、条目为小 Vec，与（type, capture）存取语义等价且省一次排序。
 #[derive(Default)]
 pub(crate) struct ListenerRegistry {
@@ -336,7 +342,7 @@ impl Document {
     /// 在 `target` 上登记 `event_type` 监听器（DOM
     /// [addEventListener](https://dom.spec.whatwg.org/#dom-eventtarget-addeventlistener)
     /// 简化档：无 passive / once / signal）。`capture` 为真时该监听器在捕获
-    /// 阶段触发（在 target 上则随注册顺序参与 target 阶段）。
+    /// 阶段触发（在 target 上先于非捕获组）。
     ///
     /// 返回 [`ListenerId`] 供 [`remove_listener`](Self::remove_listener) 使用；
     /// 允许重复注册（同 DOM 语义：触发两次）。
@@ -361,8 +367,8 @@ impl Document {
     /// [dispatch](https://dom.spec.whatwg.org/#concept-event-dispatch) 简化档：
     /// 无 shadow、无 retargeting）。
     ///
-    /// 传播：capture 沿祖先链自根下行 → target（capture 与非 capture 监听器
-    /// 都触发、按注册顺序）→ bubble 上行；`bubbles=false` 停在 target；target
+    /// 传播：capture 沿祖先链自根下行 → target（先捕获后非捕获，组内按
+    /// 注册顺序）→ bubble 上行；`bubbles=false` 停在 target；target
     /// 无祖先链（含 Document 根）时仅 target 阶段。
     ///
     /// 返回「未取消」：false 表示 cancelable 事件已被
@@ -384,11 +390,14 @@ impl Document {
                 break;
             }
             event.phase = EventPhase::Capturing;
-            self.invoke(node, event);
+            self.invoke(node, event, true);
         }
         if !event.stop_propagation_flag {
             event.phase = EventPhase::AtTarget;
-            self.invoke(target, event);
+            self.invoke(target, event, true);
+            if !event.stop_propagation_flag {
+                self.invoke(target, event, false);
+            }
         }
         if event.bubbles {
             for &node in chain.iter().rev() {
@@ -396,24 +405,16 @@ impl Document {
                     break;
                 }
                 event.phase = EventPhase::Bubbling;
-                self.invoke(node, event);
+                self.invoke(node, event, false);
             }
         }
-        event.phase = EventPhase::None;
+        event.finish_dispatch();
         !event.default_prevented
     }
 
-    /// invoke（DOM §2.9「invoke an event listener」简化档）：按事件当前阶段
-    /// 过滤条目——Capturing 只触发 capture 条目、Bubbling 只触发非 capture、
-    /// AtTarget 全部按注册序触发；stopImmediatePropagation 终止当前节点剩余
-    /// 监听器，stopPropagation 不影响当前节点、只阻断后续节点与阶段。
-    fn invoke(&mut self, node: NodeId, event: &mut Event) {
-        let (capture_only, all_entries) = match event.phase {
-            EventPhase::Capturing => (true, false),
-            EventPhase::AtTarget => (false, true),
-            EventPhase::Bubbling => (false, false),
-            EventPhase::None => return,
-        };
+    /// DOM §2.9 invoke：每次仅调用一组。stopImmediatePropagation 中断当前组，
+    /// stopPropagation 从下一次 invoke 起生效（包括目标上的第二次调用）。
+    fn invoke(&mut self, node: NodeId, event: &mut Event, capture: bool) {
         let type_ = event.type_();
         let Some(entries) = self.listeners.for_type_mut(node, type_) else {
             return;
@@ -422,7 +423,7 @@ impl Document {
             if event.stop_immediate_propagation_flag {
                 break;
             }
-            if !all_entries && entry.capture != capture_only {
+            if entry.capture != capture {
                 continue;
             }
             entry.listener.handle_event(event);
@@ -518,7 +519,7 @@ mod tests {
             false,
             recorder("outer-bubble", Action::None, &log),
         );
-        // target 上 capture 与非 capture 混合注册：触发顺序 = 注册顺序。
+        // target 上混合注册，捕获组先运行，各组保持注册顺序。
         doc.add_listener(
             inner,
             "click",
@@ -547,8 +548,8 @@ mod tests {
                 "root-capture",
                 "outer-capture",
                 "inner-cap-1",
-                "inner-bubble",
                 "inner-cap-2",
+                "inner-bubble",
                 "outer-bubble"
             ]
         );
@@ -560,6 +561,31 @@ mod tests {
             };
             assert_eq!(*phase, expected, "{label} 观察到的阶段不符");
         }
+    }
+
+    #[test]
+    fn target_capture_stop_is_local_to_one_dispatch_and_preserves_cancellation() {
+        let mut doc = Document::new();
+        let node = element(&mut doc, "a");
+        let log: Log = Rc::new(RefCell::new(Vec::new()));
+        doc.add_listener(node, "x", false, recorder("bubble", Action::None, &log));
+        let stop = doc.add_listener(
+            node,
+            "x",
+            true,
+            recorder("stop", Action::StopPropagation, &log),
+        );
+        doc.add_listener(node, "x", true, recorder("next", Action::None, &log));
+
+        let mut event = Event::new("x", false, true);
+        event.prevent_default();
+        assert!(!doc.dispatch(node, &mut event));
+        assert_eq!(labels_of(&log), ["stop", "next"]);
+        assert_eq!(event.event_phase(), EventPhase::None);
+        log.borrow_mut().clear();
+        assert!(doc.remove_listener(node, "x", stop));
+        assert!(!doc.dispatch(node, &mut event));
+        assert_eq!(labels_of(&log), ["next", "bubble"]);
     }
 
     /// ② stopPropagation：同节点剩余监听器照跑，后续节点与冒泡阶段阻断。
@@ -776,7 +802,7 @@ mod tests {
             "根节点无祖先链：仅 target 阶段，恰好一次"
         );
 
-        // capture 监听器在 target（根节点）上同样按注册序参与 target 阶段。
+        // 根节点上的捕获组同样观察到目标阶段。
         doc.add_listener(
             doc.root(),
             LOAD,

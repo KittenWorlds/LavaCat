@@ -130,6 +130,53 @@ fn selector_syntax_and_scope_are_shared_by_both_engines() {
 }
 
 #[test]
+fn target_invocations_observe_distinct_listener_snapshots() {
+    for binary in [executable(), env!("CARGO_BIN_EXE_lavacat-jsrunner-boa")] {
+        let mut runner = launch(binary, 15);
+        runner
+            .create_context("<!doctype html><button id='b'></button>", "")
+            .unwrap();
+        runner
+            .evaluate(
+                r##"
+            const target = document.getElementById("b");
+            const seen = [];
+            const note = tag => event => seen.push(tag + event.eventPhase);
+            const removed = note("removed");
+            target.addEventListener("x", note("b"));
+            target.addEventListener("x", removed);
+            target.addEventListener("x", e => {
+                note("c")(e);
+                target.removeEventListener("x", removed);
+                target.addEventListener("x", note("newB"));
+                target.addEventListener("x", note("lateC"), true);
+            }, true);
+            target.addEventListener("x", note("d"), true);
+            document.body.addEventListener("x", note("parent"));
+            target.dispatchEvent(new Event("x"));
+            if (seen.join(",") !== "c2,d2,b2,newB2") throw Error("snapshots " + seen);
+            for (const immediate of [false, true]) {
+                seen.length = 0;
+                const type = immediate ? "immediate" : "stop";
+                target.addEventListener(type, note("b"));
+                target.addEventListener(type, e => {
+                    note("c")(e);
+                    if (immediate) e.stopImmediatePropagation();
+                    else e.stopPropagation();
+                }, true);
+                target.addEventListener(type, note("d"), true);
+                document.body.addEventListener(type, note("parent"));
+                target.dispatchEvent(new Event(type, {bubbles: true}));
+                if (seen.join(",") !== (immediate ? "c2" : "c2,d2")) throw Error("stop " + seen);
+            }
+        "##,
+            )
+            .unwrap();
+        runner.heartbeat().unwrap();
+    }
+}
+
+#[test]
 fn an_abi_compatible_peer_claiming_isolation_is_insufficient() {
     assert!(
         RunnerController::spawn_with_isolation(
