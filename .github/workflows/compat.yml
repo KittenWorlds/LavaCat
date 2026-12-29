@@ -1,0 +1,73 @@
+name: Local compatibility
+
+# The schedule applies to the default branch after review and integration.
+on:
+  push:
+    branches: ['**']
+    paths:
+      - '.github/workflows/compat.yml'
+      - 'tools/compat/**'
+      - 'tools/acceptance/**'
+      - 'crates/lavacat-chrome/examples/local_compat.rs'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '23 19 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compatibility-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  local:
+    name: Local pages (20 × QuickJS and Boa)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      LAVACAT_REQUIRE_LINUX_SANDBOX: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Linux libraries and fixture fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libx11-dev libxi-dev libgl1-mesa-dev libasound2-dev libpulse-dev \
+            libtss2-dev libxkbcommon-dev libwayland-dev libxcb1-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxrandr-dev libdbus-1-dev libdrm-dev libgbm-dev \
+            libegl1-mesa-dev libgles2-mesa-dev libfontconfig1-dev \
+            libvulkan-dev fonts-noto-cjk strace
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Require Linux sandbox enforcement
+        run: bash tools/acceptance/linux-probe.sh
+      - name: Check failure cases with the real page processes
+        run: python3 -B -m unittest discover -s tools/compat -v
+      - name: Collect local observations and compare with the committed baseline
+        run: python3 tools/compat/observe.py --output "$RUNNER_TEMP/compat-report"
+      - name: Show results even on regression
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/compat-report/summary.md"; then
+            cat "$RUNNER_TEMP/compat-report/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Local compatibility report is incomplete." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: local-compat-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/compat-report/summary.md
+            ${{ runner.temp }}/compat-report/report.json
+            ${{ runner.temp }}/compat-report/*/*.png
+          retention-days: 14
+          if-no-files-found: error

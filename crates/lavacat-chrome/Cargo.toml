@@ -68,13 +68,18 @@ lavacat-network = { path = "../lavacat-network", version = "0.1.0" }
 lavacat-layout = { path = "../lavacat-layout", version = "0.1.0" }
 lavacat-css = { path = "../lavacat-css", version = "0.1.0" }
 lavacat-html = { path = "../lavacat-html", version = "0.1.0" }
-# 仅测试用：构造 PNG 字节喂给资源编排测试（与 lavacat-paint 同一依赖）
+# 仅测试用：为资源编排构造 PNG，保存本地兼容性检查的首帧（与 lavacat-paint 同一依赖）
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 
 # 浏览器可执行入口，仅在 `window` feature 下构建（关闭 window 时无窗口可启）。
 [[bin]]
 name = "lavacat"
 path = "src/bin/lavacat.rs"
+required-features = ["window"]
+
+# 本地兼容性探针。页面在独立 Linux 进程中执行，窗口发布包不包含此示例。
+[[example]]
+name = "local_compat"
 required-features = ["window"]
 
 # 管线性能基准（性能轮 T1）：`harness = false` 的自管理入口，正文只认

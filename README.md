@@ -131,6 +131,8 @@ node tools/acceptance/server.cjs               # http://127.0.0.1:8472
   `workflow_dispatch`）时，在 Linux x86_64 和 Windows x86_64 上分别构建窗口、
   QuickJS 和 Boa，核验解包后的页面进程，再将 `tar.gz`、SHA-256 和
   `dependencies.html` 许可证清单作为 GitHub Release 制品。
+- **Local compatibility**（`.github/workflows/compat.yml`）在 Linux 隔离进程中用
+  QuickJS-NG 和 Boa 各跑 20 个固定页面，上传截图与计数，见[本地基线](docs/2026-12-29-local-compatibility.md)。
 - **Bench**（`.github/workflows/bench.yml`）：手动触发，跑管线性能基准并产出
   机器无关回归断言（resize 合帧、滚动零 emit、整形调用计数）。
 

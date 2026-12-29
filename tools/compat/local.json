@@ -1,0 +1,22 @@
+[
+  {"id": "core", "path": "/core/", "group": "navigation", "marker": "验收主页", "images": 1, "baseline": "ok", "scroll": true},
+  {"id": "relative", "path": "/core/page2.html", "group": "navigation", "marker": "第二页", "images": 0, "baseline": "ok"},
+  {"id": "gbk", "path": "/gbk", "group": "encoding", "marker": "编码验收页", "images": 0, "baseline": "ok"},
+  {"id": "redirect", "path": "/redir", "group": "navigation", "marker": "落点页", "images": 1, "baseline": "ok"},
+  {"id": "paint", "path": "/k2", "group": "css", "marker": "绘制扩展", "images": 0, "baseline": "ok"},
+  {"id": "decoration", "path": "/k2u", "group": "css", "marker": "裸链接文本", "images": 0, "baseline": "ok"},
+  {"id": "zoom", "path": "/k2z", "group": "css", "marker": "链接下划线", "images": 0, "baseline": "ok"},
+  {"id": "float", "path": "/legacy/float/float-smoke.html", "group": "layout", "marker": "图文环绕", "images": 0, "baseline": "ok"},
+  {"id": "font", "path": "/font", "group": "font", "marker": "Space Mono", "images": 0, "baseline": "ok"},
+  {"id": "font-missing", "path": "/font404", "group": "font", "marker": "回退验收", "images": 0, "baseline": "ok"},
+  {"id": "font-retry", "path": "/font-policy.html", "group": "font", "marker": "字体缓存和重试", "images": 0, "baseline": "ok"},
+  {"id": "raster", "path": "/k13", "group": "images", "marker": "图片格式", "images": 4, "baseline": "ok"},
+  {"id": "nested", "path": "/k6nested", "group": "overflow", "marker": "内外双层", "images": 0, "baseline": "ok", "areas": 2},
+  {"id": "clip", "path": "/k6hidden", "group": "overflow", "marker": "容器首行", "images": 0, "baseline": "ok"},
+  {"id": "scrollbar", "path": "/k6bar", "group": "overflow", "marker": "滚动条拖拽", "images": 0, "baseline": "ok", "areas": 1},
+  {"id": "tile-cache", "path": "/performance/scroll-cache.html", "group": "overflow", "marker": "分块边界", "images": 0, "baseline": "ok", "scroll": true, "areas": 1},
+  {"id": "script", "path": "/k5script", "group": "script", "marker": "created by second inline script (createElement + appendChild)", "images": 0, "baseline": "ok", "exact": true},
+  {"id": "events", "path": "/jsrunner.html", "group": "script", "marker": "计数加一", "images": 0, "baseline": "ok", "scroll": true},
+  {"id": "broker", "path": "/broker.html", "group": "broker", "marker": "外部脚本已执行", "images": 1, "baseline": "ok", "exact": true},
+  {"id": "budget", "path": "/budget.html", "group": "broker", "marker": "页面内脚本正常", "images": 0, "baseline": "ok", "exact": true}
+]

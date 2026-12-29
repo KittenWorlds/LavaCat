@@ -161,8 +161,9 @@ http
       return;
     }
     if (decoded === "/policy-redirect.js") {
-      const other = req.headers.host === `localhost:${PORT}` ? "127.0.0.1" : "localhost";
-      return send(res, 302, { Location: `http://${other}:${PORT}/policy-blocked.js` }, "");
+      const port = req.socket.localPort;
+      const other = req.headers.host === `localhost:${port}` ? "127.0.0.1" : "localhost";
+      return send(res, 302, { Location: `http://${other}:${port}/policy-blocked.js` }, "");
     }
     if (decoded === "/redir") {
       send(res, 302, { Location: "/landing/dir/page.html" }, "");
@@ -220,6 +221,7 @@ http
     }
     send(res, 404, { "Content-Type": "text/plain; charset=utf-8" }, "not found");
   })
-  .listen(PORT, "127.0.0.1", () => {
-    console.log(`LavaCat acceptance server: http://127.0.0.1:${PORT}`);
+  .listen(PORT, "127.0.0.1", function () {
+    // Report the port actually assigned by the OS when PORT=0.
+    console.log(`LavaCat acceptance server: http://127.0.0.1:${this.address().port}`);
   });
