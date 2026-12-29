@@ -47,18 +47,36 @@ class LocalGate(unittest.TestCase):
         self.assertIn(self.budget["marker"], disabled)
         self.assertIn('<p id="result">等待页面内脚本</p>', disabled)
 
+        self.check_fixture("no-budget-script", self.budget, disabled, False)
+
+    def test_wrapped_script_result_must_still_come_from_the_script(self):
+        case = next(c for c in observe.cases() if c["id"] == "script")
+        path = observe.ROOT / "tools/acceptance/pages/batch2/k5/script-demo.html"
+        page = path.read_text(encoding="utf-8")
+        self.assertEqual(page.count("width: 480px"), 1)
+        narrow = page.replace("width: 480px", "width: 180px")
+        append = "document.getElementById('list').appendChild(p);"
+        self.assertEqual(narrow.count(append), 1)
+        self.assertEqual(narrow.count(case["marker"]), 2)
+        self.check_fixture("wrapped", case, narrow, True)
+        self.check_fixture("no-append", case, narrow.replace(append, ""), False)
+        changed = narrow.replace("p.textContent = 'created", "p.textContent = 'changed")
+        self.assertEqual(changed.count(case["marker"]), 1)
+        self.check_fixture("different", case, changed, False)
+
+    def check_fixture(self, label, case, page, expected):
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_):
                 pass
 
             def do_GET(self):
-                if self.path != "/budget.html":
+                if self.path != case["path"]:
                     # The normal fixture rejects these two resources before reading bytes.
                     self.send_response(200)
                     self.send_header("Content-Length", str(10 * 1024 * 1024 + 1))
                     self.end_headers()
                     return
-                data = disabled.encode()
+                data = page.encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(data)))
@@ -72,14 +90,15 @@ class LocalGate(unittest.TestCase):
             thread.start()
             try:
                 for engine, binary in runners.items():
-                    with self.subTest(engine=engine):
+                    with self.subTest(label=label, engine=engine):
                         command = [observer, binary, origin]
                         metrics, status, gaps = observe.measure(
-                            command, self.budget, engine, self.output / f"{engine}.png")
+                            command, case, engine, self.output / f"{label}-{engine}.png")
                         self.assertEqual(metrics["engine"], engine)
                         self.assertEqual(metrics["script_errors"], 0)
-                        self.assertFalse(metrics["marker"])
-                        self.assertEqual((status, gaps), ("degraded", ["missing text"]))
+                        self.assertEqual(metrics["marker"], expected)
+                        self.assertEqual((status, gaps), ("ok", []) if expected else
+                                         ("degraded", ["missing text"]))
             finally:
                 server.shutdown()
                 thread.join()

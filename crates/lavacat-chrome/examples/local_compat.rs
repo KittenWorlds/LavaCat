@@ -125,7 +125,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     // result fields require a separate layout box with the complete text.
     let visible = layout.nodes().any(|node| {
         if matching == "exact" {
-            node.text().trim() == marker
+            // The frame concatenates visible runs. Spaces at a soft line
+            // break may be absent. Only a space in the expected string can
+            // be omitted, and both strings still have to end together.
+            let mut text = node.text().trim().bytes().peekable();
+            marker
+                .bytes()
+                .all(|b| text.next_if_eq(&b).is_some() || b == b' ')
+                && text.next().is_none()
         } else {
             node.text().contains(marker)
         }
