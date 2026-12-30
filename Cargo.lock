@@ -2419,10 +2419,11 @@ dependencies = [
 
 [[package]]
 name = "lavacat-paint"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "image",
  "lavacat-text",
+ "roxmltree",
  "svgtypes",
  "vello_cpu",
 ]

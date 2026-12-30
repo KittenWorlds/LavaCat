@@ -1,0 +1,273 @@
+use super::*;
+
+const NS: &str = "http://www.w3.org/2000/svg";
+const SIZE: Size = Size {
+    width: 40,
+    height: 20,
+};
+const BLUE: [u8; 4] = [0, 51, 204, 255];
+const RED: [u8; 4] = [255, 0, 0, 255];
+
+fn xml(attrs: &str, body: &str) -> String {
+    format!("<svg xmlns='{NS}' {attrs}>{body}</svg>")
+}
+
+fn draw(attrs: &str, body: &str) -> Result<Image, SvgError> {
+    let input = xml(attrs, body);
+    SvgDocument::parse(input.as_bytes())?.rasterize(SIZE)
+}
+
+#[test]
+fn default_meet_preserves_ratio_and_offsets_the_view_box() {
+    let img = draw(
+        "viewBox='5 10 10 10'",
+        "<path fill='#0033cc' d='M5 10h10v10H5Z'/>",
+    )
+    .unwrap();
+    for x in [0, 9, 30, 39] {
+        assert_eq!(img.pixel(x, 10), Some([0; 4]));
+    }
+    for x in [10, 17, 29] {
+        assert_eq!(img.pixel(x, 10), Some(BLUE));
+    }
+}
+
+#[test]
+fn explicit_none_slice_and_alignment_change_real_pixels() {
+    let body = "<rect x='0' y='0' width='10px' height='5' fill='red'/>";
+    let render = |ratio| {
+        draw(
+            &format!("viewBox='0,0,10,10' preserveAspectRatio='{ratio}'"),
+            body,
+        )
+        .unwrap()
+    };
+    assert_eq!(render("none").pixel(39, 8), Some(RED));
+    assert_eq!(render("xMinYMin slice").pixel(3, 18), Some(RED));
+    assert_eq!(render("xMaxYMax slice").pixel(3, 2), Some([0; 4]));
+    assert_eq!(render("xMaxYMid meet").pixel(21, 1), Some(RED));
+    assert_eq!(render("xMinYMid meet").pixel(21, 1), Some([0; 4]));
+}
+
+#[test]
+fn inherited_paints_and_group_opacity_survive_a_transform() {
+    let body = "<defs><path d='M0 0H40V20H0Z'/></defs><title>caption</title>
+       <g transform='translate(10 4) scale(2)' color='red' fill='currentColor' opacity='.5'>
+       <rect width='6' height='6'/><path color='#0033cc' d='M3 0H10V6H3Z'/></g>";
+    let img = draw("", body).unwrap();
+    assert_eq!(img.pixel(3, 3), Some([0; 4]));
+    let red = img.pixel(12, 6).unwrap();
+    assert_eq!(&red[..3], &[255, 0, 0]);
+    let overlap = img.pixel(18, 6).unwrap();
+    assert_eq!(overlap[0], 0);
+    assert!((203..=205).contains(&overlap[2]));
+    assert!((127..=128).contains(&overlap[3]));
+    assert_eq!(overlap, img.pixel(26, 6).unwrap());
+    assert_eq!(red[3], overlap[3], "opacity applies once to the group");
+}
+
+#[test]
+fn basic_shapes_use_fill_stroke_and_geometry() {
+    let scene = "<circle cx='4' cy='4' r='3' fill='red'/>
+        <ellipse cx='13' cy='4' rx='4' ry='2' fill='#0033cc'/>
+        <polygon points='20,1 28,1 24,9' fill='red'/>
+        <g stroke='#0033cc' stroke-width='2' fill='none'>
+          <line x1='1' y1='14' x2='9' y2='14'/>
+          <polyline points='12 14 18 14 18 18'/>
+        </g>
+        <rect transform='rotate(90 34 10)' x='31' y='9' width='6' height='2' fill='red'/>";
+    let img = draw("", scene).unwrap();
+    for (x, y, p) in [
+        (4, 4, RED),
+        (13, 4, BLUE),
+        (24, 3, RED),
+        (4, 14, BLUE),
+        (14, 14, BLUE),
+        (34, 8, RED),
+        (36, 10, [0; 4]),
+    ] {
+        assert_eq!(img.pixel(x, y), Some(p), "{x},{y}");
+    }
+}
+
+#[test]
+fn intrinsic_dimensions_do_not_allocate_pixels() {
+    for (attrs, width, height) in [
+        ("", 300, 150),
+        ("viewBox='0 0 8 8'", 150, 150),
+        ("viewBox='0 0 3 2' width='42px'", 42, 28),
+        ("viewBox='0 0 2 1' height='21'", 42, 21),
+        ("width='100%' height='18'", 300, 18),
+        ("width='8.1' height='9'", 9, 9),
+    ] {
+        let input = xml(attrs, "");
+        let doc = SvgDocument::parse(input.as_bytes()).unwrap();
+        assert_eq!(doc.intrinsic_size(), Size { width, height }, "{attrs}");
+    }
+    for attrs in [
+        "width='0'",
+        "height='-1'",
+        "width='1e99'",
+        "width='4096' height='4096'",
+        "viewBox='1 2 -3 4'",
+        "viewBox='0 0 3 4 5'",
+        "viewBox='0 0 0 1'",
+        "viewBox='0 0 1e-50 1'",
+    ] {
+        assert!(
+            SvgDocument::parse(xml(attrs, "").as_bytes()).is_err(),
+            "{attrs}"
+        );
+    }
+}
+
+#[test]
+fn static_input_never_accepts_active_features_or_indirect_loads() {
+    for body in [
+        "<script/>",
+        "<style/>",
+        "<g ONLOAD='x'/>",
+        "<defs><g onclick='x'/></defs>",
+        "<image href='ignored'/>",
+        "<use href='#i'/>",
+        "<path fill='url(#i)'/>",
+        "<foreignObject/>",
+        "<animate/>",
+        "<svg/>",
+        "<path style='fill:red'/>",
+        "<path xmlns:x='urn:x' x:href='ignored'/>",
+        "<path xmlns='urn:x'/>",
+        "<?xml-stylesheet ignored?>",
+    ] {
+        let input = xml("", body);
+        assert!(SvgDocument::parse(input.as_bytes()).is_err(), "{body}");
+    }
+    for prefix in [
+        "<!DOCTYPE svg>",
+        "<!DOCTYPE svg SYSTEM 'ignored'>",
+        "<!DOCTYPE svg [<!ENTITY icon 'none'>]>",
+        "<?xml-stylesheet href='ignored'?>",
+    ] {
+        assert!(
+            SvgDocument::parse(format!("{prefix}{}", xml("", "")).as_bytes()).is_err(),
+            "{prefix}"
+        );
+    }
+    for input in [b"<svg/>".as_slice(), b"<svg", b"<html/>", b"\xff"] {
+        assert!(SvgDocument::parse(input).is_err());
+    }
+    let good = format!(
+        "<?xml version='1.0'?>{}",
+        xml("", "<title>A &amp; B</title>")
+    );
+    assert!(SvgDocument::parse(good.as_bytes()).is_ok());
+}
+
+#[test]
+fn structural_and_geometry_limits_reject_the_entire_image() {
+    let over = |s: &str| {
+        assert!(matches!(
+            SvgDocument::parse(s.as_bytes()),
+            Err(SvgError::Limit)
+        ))
+    };
+    over(&" ".repeat(MAX_DOCUMENT_BYTES + 1));
+    over(&xml("", &"<g/>".repeat(MAX_ELEMENTS)));
+    over(&xml(
+        "",
+        &format!("{}{}", "<g>".repeat(MAX_DEPTH), "</g>".repeat(MAX_DEPTH)),
+    ));
+    over(&xml("", &"<!--x-->".repeat(MAX_NODES as usize)));
+    for body in [
+        "<path d='M0 0L4'/>",
+        "<rect width='999999' height='2'/>",
+        "<circle r='-2'/>",
+        "<polygon points='1 2 3'/>",
+        "<g transform='scale(1e90)'/>",
+        "<path transform='scale(4096)' d='M0 0L10 4'/>",
+        "<path d='M0 0L8 8' stroke='blue' stroke-width='2000'/>",
+    ] {
+        assert!(
+            draw("", &format!("<circle r='5'/>{body}")).is_err(),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn opacity_layers_and_geometry_are_charged_across_siblings() {
+    let attrs = (0..=MAX_ATTRIBUTES)
+        .map(|i| format!(" a{i}='x'"))
+        .collect::<String>();
+    for s in [
+        xml(&attrs, ""),
+        xml("", &format!("<title>{}</title>", "=".repeat(MAX_EQUALS))),
+    ] {
+        assert!(matches!(
+            SvgDocument::parse(s.as_bytes()),
+            Err(SvgError::Limit)
+        ));
+    }
+    let oversized_layers = "<g opacity='.5'/>".repeat(MAX_LAYERS + 1);
+    let too_many_points = format!("<polygon points='{}'/>", "1,2 ".repeat(MAX_SEGMENTS));
+    let overflow = format!(
+        "<polyline points='{}'/><path d='M0 0'/>",
+        "1,2 ".repeat(MAX_SEGMENTS)
+    );
+    let long = format!(
+        "<path d='M0 0{}'/><polyline points='1 1 2 2'/>",
+        " ".repeat(MAX_PATH_BYTES - 4)
+    );
+    for body in [oversized_layers, too_many_points, overflow, long] {
+        assert!(matches!(draw("", &body), Err(SvgError::Limit)));
+    }
+    let xml = xml("", &"<g opacity='.5'/>".repeat(9));
+    let doc = SvgDocument::parse(xml.as_bytes()).unwrap();
+    assert!(matches!(
+        doc.rasterize(Size {
+            width: 1024,
+            height: 1024
+        }),
+        Err(SvgError::Limit)
+    ));
+}
+
+#[test]
+fn rounded_rect_opacity_fill_rule_and_invisible_subtrees() {
+    let img = draw(
+        "",
+        "<rect width='12' height='12' rx='6' fill='red' fill-opacity='50%'/>
+        <path d='M16 0h12v12h-12zM19 3h6v6h-6z' fill-rule='evenodd'/>
+        <g transform='scale(0)'><rect width='40' height='20'/></g>
+        <path/><circle/><ellipse/><rect/><g><symbol><rect width='40' height='20'/></symbol></g>",
+    )
+    .unwrap();
+    assert_eq!(img.pixel(0, 0), Some([0; 4]));
+    assert_eq!(img.pixel(5, 5), Some([255, 0, 0, 128]));
+    assert_eq!(img.pixel(17, 5), Some([0, 0, 0, 255]));
+    assert_eq!(img.pixel(22, 5), Some([0; 4]));
+}
+
+#[test]
+fn invalid_dimensions_styles_and_transformed_strokes_fail_closed() {
+    for attrs in [
+        "width='12em'",
+        "preserveAspectRatio='xMidYMid slice extra'",
+        "viewBox='0 0 99999 8'",
+    ] {
+        assert!(draw(attrs, "").is_err());
+    }
+    for body in [
+        "<rect width='10%' height='1'/>",
+        "<rect width='4' height='8' rx='1' ry='2'/>",
+        "<g fill-rule='bad'/>",
+        "<g stroke-width='-1'/>",
+        "<g opacity='bad'/>",
+        "<g fill='context-fill'/>",
+        "<circle r='4' stroke='red' stroke-width='9' transform='scale(200)'/>",
+        "<g transform='scale(512)'><g transform='scale(256)'/></g>",
+        "<path d='M0 0L4 4' fill='not-a-color'/>",
+    ] {
+        assert!(draw("", body).is_err(), "{body}");
+    }
+}

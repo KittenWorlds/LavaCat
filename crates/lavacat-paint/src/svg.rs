@@ -1,7 +1,12 @@
 //! SVG 2 [路径数据](https://www.w3.org/TR/SVG2/paths.html#PathData) 到静态图标。
-//! 调用者提供计算色和已选定的像素坐标系。这里没有 XML、脚本、字体、URL
-//! 或文件入口。输入不合法时拒绝整条路径，独立渲染失败时不返回部分图像。
+//! 调用者可提供路径或通过 [`SvgDocument`] 显式解析受限静态图标。
+//! 无脚本、字体、网络或文件入口。输入不合法时不返回部分图像。
 //! 限制和接入条件见 `docs/decisions/2026-12-30-static-svg.md`。
+
+mod document;
+mod geometry;
+
+pub use document::SvgDocument;
 
 use std::sync::Arc;
 
@@ -29,7 +34,7 @@ pub enum FillRule {
 /// 静态图标错误，仅传递分类，不包含输入内容。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SvgError {
-    /// 无效的 SVG 2 路径或描边宽度。
+    /// 无效或不支持的 SVG 2 文档、路径或绘制参数。
     Invalid,
     /// 超出本实现的输入、几何或输出预算。
     Limit,
@@ -41,6 +46,9 @@ pub enum SvgError {
 enum Command {
     FillPath(Arc<BezPath>, Color, FillRule),
     StrokePath(Arc<BezPath>, Color, f32),
+    Transform(kurbo::Affine),
+    PushOpacity(f32),
+    PopOpacity,
 }
 
 /// SVG 2 §13 的图标绘制顺序。指令仅在本地使用，不进入浏览器 IPC。
@@ -49,6 +57,16 @@ pub struct SvgScene {
     commands: Vec<Command>,
     bytes: usize,
     segments: usize,
+}
+
+fn validate_size(size: Size) -> Result<(), SvgError> {
+    if !(1..=MAX_SIDE).contains(&size.width)
+        || !(1..=MAX_SIDE).contains(&size.height)
+        || u64::from(size.width) * u64::from(size.height) > MAX_PIXELS
+    {
+        return Err(SvgError::Limit);
+    }
+    Ok(())
 }
 
 impl SvgScene {
@@ -66,6 +84,21 @@ impl SvgScene {
         if data.len() > MAX_PATH_BYTES - self.bytes {
             return Err(SvgError::Limit);
         }
+        let (path, cost) = parse_path(data, MAX_SEGMENTS - self.segments)?;
+        self.push_geometry(path, cost, data.len(), fill, stroke)
+    }
+
+    fn push_geometry(
+        &mut self,
+        path: BezPath,
+        cost: usize,
+        bytes: usize,
+        fill: Option<(Color, FillRule)>,
+        stroke: Option<(Color, f32)>,
+    ) -> Result<(), SvgError> {
+        if cost > MAX_SEGMENTS - self.segments || bytes > MAX_PATH_BYTES - self.bytes {
+            return Err(SvgError::Limit);
+        }
         if let Some((_, width)) = stroke {
             if !width.is_finite() || width < 0.0 {
                 return Err(SvgError::Invalid);
@@ -74,10 +107,9 @@ impl SvgScene {
                 return Err(SvgError::Limit);
             }
         }
-        let (path, cost) = parse_path(data, MAX_SEGMENTS - self.segments)?;
         let path = Arc::new(path);
         self.segments += cost;
-        self.bytes += data.len();
+        self.bytes += bytes;
         if let Some((color, rule)) = fill {
             self.commands
                 .push(Command::FillPath(Arc::clone(&path), color, rule));
@@ -96,12 +128,7 @@ impl SvgScene {
     /// # Errors
     /// 尺寸为空、超过图标预算或独立绘制线程失败时返回错误。
     pub fn rasterize(self, size: Size) -> Result<Image, SvgError> {
-        if !(1..=MAX_SIDE).contains(&size.width)
-            || !(1..=MAX_SIDE).contains(&size.height)
-            || u64::from(size.width) * u64::from(size.height) > MAX_PIXELS
-        {
-            return Err(SvgError::Limit);
-        }
+        validate_size(size)?;
         std::thread::Builder::new()
             .name("svg-icon".into())
             .spawn(move || std::panic::catch_unwind(|| self.draw(size)))
@@ -117,6 +144,9 @@ impl SvgScene {
         let paint = |c: Color| vello_cpu::peniko::Color::from_rgba8(c.r, c.g, c.b, c.a);
         for command in self.commands {
             match command {
+                Command::Transform(transform) => context.set_transform(transform),
+                Command::PushOpacity(opacity) => context.push_opacity_layer(opacity),
+                Command::PopOpacity => context.pop_layer(),
                 Command::FillPath(path, color, rule) => {
                     context.set_paint(paint(color));
                     context.set_fill_rule(match rule {

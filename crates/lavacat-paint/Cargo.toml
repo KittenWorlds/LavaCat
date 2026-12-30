@@ -1,7 +1,7 @@
 [package]
 name = "lavacat-paint"
 description = "LavaCat 绘制 facade：自有绘制指令 + 可替换光栅后端（CPU 后端已落地，GPU 后端待 chrome 层接入）"
-version = "0.1.13"
+version = "0.1.14"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -11,7 +11,7 @@ rust-version.workspace = true
 # 默认开启全部已实现能力；下游（lavacat-chrome）依赖默认即可获得完整绘制栈。
 default = ["cpu", "svg"]
 # SVG 2 静态路径到 RGBA8 图像，依赖现有 CPU 后端。
-svg = ["cpu", "dep:svgtypes"]
+svg = ["cpu", "dep:svgtypes", "dep:roxmltree"]
 # CPU 光栅后端（vello_cpu）+ 图片解码（image crate）。
 cpu = ["dep:vello_cpu", "dep:image"]
 # GPU 光栅后端（vello_hybrid），待 chrome 层接入 wgpu device/surface 后实现；
@@ -19,6 +19,7 @@ cpu = ["dep:vello_cpu", "dep:image"]
 gpu = []
 
 [dependencies]
+roxmltree = { version = "0.21.1", default-features = false, features = ["std"], optional = true }
 svgtypes = { version = "0.16.2", optional = true }
 # vello_hybrid（GPU 后端）依赖 wgpu device/surface，由 chrome 层提供后引入；
 # Rasterizer trait 是双后端接缝，见 docs/decisions/2026-10-01-crate-selection.md
