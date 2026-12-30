@@ -30,6 +30,9 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "svg")]
+pub mod svg;
+
 use std::sync::Arc;
 
 use lavacat_text::ResolvedFont;
@@ -799,23 +802,30 @@ impl Rasterizer for VelloCpuRasterizer {
         let mut target = vello_cpu::Pixmap::new(width, height);
         context.render(&mut target, &mut resources);
 
-        // Compositing §5.1. Opaque pixels have identical straight and
-        // premultiplied channels. Avoid a float conversion for every pixel
-        // of an opaque video or canvas. Preserve backend rounding otherwise.
-        let data = if target
-            .data()
-            .iter()
-            .all(|pixel| pixel.a == 255 || pixel.a == 0)
-        {
-            target.data_as_u8_slice().to_vec()
-        } else {
-            target
-                .take_unpremultiplied()
-                .into_iter()
-                .flat_map(|pixel| [pixel.r, pixel.g, pixel.b, pixel.a])
-                .collect()
-        };
-        Ok(Pixmap { size, data })
+        Ok(Pixmap {
+            size,
+            data: straight_rgba(target),
+        })
+    }
+}
+
+#[cfg(feature = "cpu")]
+fn straight_rgba(target: vello_cpu::Pixmap) -> Vec<u8> {
+    // Compositing §5.1. Opaque pixels have identical straight and
+    // premultiplied channels. Avoid a float conversion for every pixel
+    // of an opaque video or canvas. Preserve backend rounding otherwise.
+    if target
+        .data()
+        .iter()
+        .all(|pixel| pixel.a == 255 || pixel.a == 0)
+    {
+        target.data_as_u8_slice().to_vec()
+    } else {
+        target
+            .take_unpremultiplied()
+            .into_iter()
+            .flat_map(|pixel| [pixel.r, pixel.g, pixel.b, pixel.a])
+            .collect()
     }
 }
 
