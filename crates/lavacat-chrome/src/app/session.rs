@@ -36,6 +36,7 @@ impl BrowserApp {
         self.hover = Cursor::Default;
         self.container_hover = None;
         self.scrollbar = Scrollbar::new();
+        self.pending_favicon = None;
         self.bar.set_favicon(None);
         if let Some(w) = &self.window {
             w.set_title("LavaCat");
@@ -124,20 +125,36 @@ impl BrowserApp {
         self.repaint();
     }
 
-    fn favicon(&mut self, url: String) {
+    // HTML §4.6.6.6. One background job per window. Keep only the latest
+    // candidate while a previous navigation's fetch or decoder is finishing.
+    pub(super) fn favicon(&mut self, url: String) {
+        self.pending_favicon = None;
         if let Some(image) = self.favicons.cached(&url) {
             self.bar.set_favicon(Some(image));
             self.repaint();
+        } else if self.favicon_busy {
+            self.pending_favicon = Some(url);
         } else {
             let epoch = self.epoch;
             let proxy = self.proxy.clone();
             let fetcher = self.fetcher.clone();
-            let _ = std::thread::Builder::new()
+            let icons = self.worker.as_ref().map(|worker| worker.icons.clone());
+            self.favicon_busy = std::thread::Builder::new()
                 .name("lavacat-favicon".into())
                 .spawn(move || {
-                    let image = crate::resources::fetch_favicon(fetcher.as_ref(), &url);
+                    // A failed decoder must also release the window's single slot.
+                    let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        crate::resources::fetch_favicon_with_fallback(
+                            fetcher.as_ref(),
+                            &url,
+                            |bytes| icons.as_ref()?.decode(bytes),
+                        )
+                    }))
+                    .ok()
+                    .flatten();
                     proxy(BackgroundEvent::FaviconReady { epoch, url, image });
-                });
+                })
+                .is_ok();
         }
     }
 

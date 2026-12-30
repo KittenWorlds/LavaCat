@@ -310,6 +310,50 @@ def check_svg_pixels(browser, window):
     print("SVG-1: target sizes, 20px gutters, one request per URL, no nested request", flush=True)
 
 
+def check_svg_favicon(browser, window):
+    # SVG-2 reads the address bar itself, outside the page's content area.
+    valid = "/platform/svg-favicon.html"
+    blocked = "/platform/svg-favicon-blocked.html"
+    icon = "/platform/static.svg"
+    bad = "/platform/blocked.svg"
+    before = stats()
+
+    def painted():
+        pixels = subprocess.check_output(
+            ["import", "-window", window, "-crop", "16x16+104+10", "-depth", "8", "rgb:-"],
+            timeout=5,
+        )
+        if len(pixels) != 16 * 16 * 3:
+            raise AssertionError("expected the 16px address bar icon")
+        band = bytes.fromhex("14776b") * 8 + bytes.fromhex("f9ac35") * 8
+        if bytes.fromhex("d7154c") * 6 in pixels:
+            raise AssertionError("blocked SVG favicon was rendered")
+        # Two central pixels in the white circle, excluding its antialiased edge.
+        center = (8 * 16 + 7) * 3
+        return pixels.count(band) >= 8 and pixels[center:center+6] == b"\xff" * 6
+
+    def expect(path, delta):
+        return stats().get(path, 0) == before.get(path, 0) + delta
+
+    address(SITE + valid)
+    ready(lambda: "SVG 地址栏图标" in xdo("getwindowname", window) and painted(),
+          browser, "SVG-2 first icon")
+    if not expect(icon, 1):
+        raise AssertionError("expected one SVG favicon request")
+    address(SITE + blocked)
+    ready(lambda: "SVG 图标拒绝内部引用" in xdo("getwindowname", window) and expect(bad, 1),
+          browser, "SVG-2 rejected icon")
+    ready(lambda: not painted(), browser, "SVG-2 cleared old icon")
+    address(SITE + valid)
+    ready(lambda: expect(valid, 2) and painted(), browser, "SVG-2 cached icon")
+    xdo("key", "--clearmodifiers", "F5")
+    ready(lambda: expect(valid, 3) and "SVG 地址栏图标" in xdo("getwindowname", window)
+          and painted(), browser, "SVG-2 refreshed icon")
+    if not expect(icon, 1) or stats().get("/platform/forbidden-image.png", 0):
+        raise AssertionError("repeated icon load or unapproved nested request")
+    print("SVG-2: 16px address bar icon, stale icon cleared, positive cache hit", flush=True)
+
+
 def check(browser, window):
     def visit(path, title, *, refresh=False):
         before = stats().get(path, 0)
@@ -374,6 +418,7 @@ def main():
         check_recovery(browser, window)
         check_box_pixels(browser, window)
         check_svg_pixels(browser, window)
+        check_svg_favicon(browser, window)
         check(browser, window)
 
 

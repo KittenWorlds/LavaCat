@@ -724,7 +724,7 @@ fn is_skipped_font_format(hint: &str) -> bool {
 /// 返回 `None`。
 ///
 /// 简化档偏差：`sizes` / `type` / `media` 不参与选择（不挑最大尺寸、不
-/// 按类型过滤；SVG 图标照常抓取，由解码侧静默降级）；`apple-touch-icon`
+/// 按类型过滤；SVG 由窗口选择隔离解码，普通调用者静默降级）；`apple-touch-icon`
 /// 等复合 token 不命中（token 相等才算，与 `~=` 选择器语义一致）；回落
 /// 是 URL 级的——link 图标存在但抓取/解码失败时不重试回落 URL（页内
 /// 唯一候选，见 [`FaviconOrchestrator::favicon_for`]）。
@@ -783,13 +783,27 @@ fn rel_contains_icon(attributes: &[lavacat_dom::Attribute]) -> bool {
 /// 任何失败都静默降级，不阻塞、不错误化页面加载（降级语义与子资源一致）。
 #[must_use]
 pub fn fetch_favicon(fetcher: &dyn NetworkFetcher, url: &str) -> Option<Arc<Image>> {
+    fetch_favicon_with_fallback(fetcher, url, |_| None)
+}
+
+/// HTML §4.6.6.6。位图解码失败时把同一响应体交给调用方提供的隔离解码器。
+/// 不重新请求 URL，不在此处解析 XML。响应体预算和非 2xx 降级规则同 [`fetch_favicon`]。
+#[must_use]
+pub fn fetch_favicon_with_fallback(
+    fetcher: &dyn NetworkFetcher,
+    url: &str,
+    fallback: impl FnOnce(&[u8]) -> Option<Image>,
+) -> Option<Arc<Image>> {
     let request = Request {
         url: url.to_owned(),
         method: Method::Get,
         headers: Vec::new(),
     };
     let bytes = fetch_ok(fetcher, &request, MAX_FAVICON_BODY_BYTES)?;
-    decode(&bytes).ok().map(Arc::new)
+    decode(&bytes)
+        .ok()
+        .or_else(|| fallback(&bytes))
+        .map(Arc::new)
 }
 
 /// favicon 会话编排：会话级像素缓存 + 去重（K13 T2）。
@@ -1435,6 +1449,33 @@ mod tests {
 
     const FAVICON_PNG: &str = "https://page.test/favicon.png";
     const FAVICON_ICO: &str = "https://page.test/favicon.ico";
+
+    #[test]
+    fn favicon_fallback_gets_one_bounded_body_and_cannot_replace_a_bitmap() {
+        let fetcher = MockFetcher::new();
+        fetcher.serve(FAVICON_PNG, &tiny_png());
+        let icon = "https://page.test/asset.svg";
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#;
+        fetcher.serve(icon, svg);
+        let png =
+            fetch_favicon_with_fallback(&fetcher, FAVICON_PNG, |_| panic!("unexpected fallback"));
+        assert_eq!(png.unwrap().width, 1);
+        let decoded = fetch_favicon_with_fallback(&fetcher, icon, |bytes| {
+            assert_eq!(bytes, svg);
+            Some(Image::new(1, 1, vec![21; 4]))
+        });
+        assert_eq!(decoded.unwrap().pixel(0, 0), Some([21; 4]));
+        assert_eq!(fetcher.hits.lock().unwrap().as_slice(), [FAVICON_PNG, icon]);
+        assert!(fetch_favicon(&fetcher, icon).is_none());
+        let huge = "https://page.test/large.svg";
+        fetcher.serve(huge, &vec![b'<'; MAX_FAVICON_BODY_BYTES + 1]);
+        for url in [huge, "https://page.test/missing.svg"] {
+            assert!(
+                fetch_favicon_with_fallback(&fetcher, url, |_| panic!("unexpected fallback"))
+                    .is_none()
+            );
+        }
+    }
 
     #[test]
     fn favicon_link_icon_takes_priority_over_favicon_ico() {

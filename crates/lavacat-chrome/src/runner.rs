@@ -144,6 +144,29 @@ pub struct Notice {
 pub struct Worker {
     tx: Option<mpsc::SyncSender<(u64, Action)>>,
     thread: Option<JoinHandle<()>>,
+    #[cfg(feature = "window")]
+    pub(crate) icons: IconDecoder,
+}
+
+/// A copy of the window's trusted catalog root and mandatory launch policy.
+/// No sender to the active page, resource broker or UI is reachable here.
+#[cfg(feature = "window")]
+#[derive(Clone)]
+pub(crate) struct IconDecoder {
+    root: PathBuf,
+    policy: LaunchPolicy,
+}
+
+#[cfg(feature = "window")]
+impl IconDecoder {
+    pub(crate) fn decode(&self, bytes: &[u8]) -> Option<lavacat_paint::Image> {
+        let packages = catalog(&self.root, Mode::Interactive).ok()?;
+        packages
+            .first()?
+            .decode_svg_icon(bytes, DEADLINE, self.policy.clone())
+            .ok()
+            .flatten()
+    }
 }
 
 impl Worker {
@@ -190,10 +213,16 @@ impl Worker {
         notify: impl Fn(Notice) -> bool + Send + 'static,
     ) -> std::io::Result<Self> {
         let (tx, rx) = mpsc::sync_channel(1);
+        let policy = LaunchPolicy::from(isolation);
+        #[cfg(feature = "window")]
+        let icons = IconDecoder {
+            root: root.clone(),
+            policy: policy.clone(),
+        };
         let thread = std::thread::Builder::new()
             .name("lavacat-controller".into())
             .spawn(move || {
-                let mut session = Session::new(root, resources, isolation);
+                let mut session = Session::new(root, resources, policy);
                 while let Ok((generation, action)) = rx.recv() {
                     let notice = session.run(generation, action, &renderer);
                     if !notify(notice) {
@@ -204,6 +233,8 @@ impl Worker {
         Ok(Self {
             tx: Some(tx),
             thread: Some(thread),
+            #[cfg(feature = "window")]
+            icons,
         })
     }
 
@@ -274,11 +305,11 @@ fn catalog(root: &Path, mode: Mode) -> Result<Vec<Distribution>, RunnerError> {
 }
 
 impl Session {
-    fn new(root: PathBuf, resources: ResourceBroker, isolation: Isolation) -> Self {
+    fn new(root: PathBuf, resources: ResourceBroker, policy: LaunchPolicy) -> Self {
         Self {
             root,
             resources,
-            policy: isolation.into(),
+            policy,
             active: None,
             pool: None,
             packages: vec![],

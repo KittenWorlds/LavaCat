@@ -2269,7 +2269,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-chrome"
-version = "0.1.52"
+version = "0.1.53"
 dependencies = [
  "arboard",
  "image",
@@ -2403,7 +2403,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-page"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "image",
  "lavacat-css",

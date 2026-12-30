@@ -7,6 +7,47 @@ fn app() -> BrowserApp {
 }
 
 #[test]
+fn favicon_completion_respects_generation_and_drops_obsolete_work() {
+    use lavacat_paint::Image;
+    let mut app = app();
+    let url = "https://example.test/icon.svg".to_string();
+    let old = app.epoch;
+    app.favicon_busy = true;
+    app.favicon("https://example.test/first.svg".into());
+    app.favicon(url.clone());
+    assert_eq!(app.pending_favicon.as_deref(), Some(url.as_str()));
+    app.load("about:blank");
+    assert!(app.pending_favicon.is_none());
+    assert!(app.favicon_busy);
+    let image = Arc::new(Image::new(1, 1, vec![7; 4]));
+    app.receive(BackgroundEvent::FaviconReady {
+        epoch: old,
+        url: url.clone(),
+        image: Some(image.clone()),
+    });
+    assert!(app.favicons.cached(&url).is_none());
+    assert!(!app.favicon_busy);
+
+    app.favicon_busy = true;
+    app.receive(BackgroundEvent::FaviconReady {
+        epoch: app.epoch,
+        url: url.clone(),
+        image: None,
+    });
+    assert!(!app.favicon_busy);
+    assert!(app.favicons.cached(&url).is_none());
+    app.favicon_busy = true;
+    app.receive(BackgroundEvent::FaviconReady {
+        epoch: app.epoch,
+        url: url.clone(),
+        image: Some(image.clone()),
+    });
+    app.favicon(url.clone());
+    assert!(!app.favicon_busy);
+    assert!(Arc::ptr_eq(&app.favicons.cached(&url).unwrap(), &image));
+}
+
+#[test]
 fn navigation_ignores_abandoned_loads_and_never_installs_the_requested_rp_before_redirect() {
     let mut app = BrowserApp::new(
         Arc::new(|_| true),

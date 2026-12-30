@@ -167,6 +167,8 @@ struct BrowserApp {
     panel: bool,
     failure: Option<String>,
     favicons: crate::resources::FaviconOrchestrator,
+    favicon_busy: bool,
+    pending_favicon: Option<String>,
     shaper: lavacat_text::ParleyTextShaper,
     bar: AddressBar,
     tab: Tab,
@@ -240,6 +242,8 @@ impl BrowserApp {
             panel: false,
             failure: None,
             favicons: crate::resources::FaviconOrchestrator::new(),
+            favicon_busy: false,
+            pending_favicon: None,
             shaper: lavacat_text::ParleyTextShaper::new(),
             bar: AddressBar::new("about:blank"),
             tab: Tab::blank(1),
@@ -324,14 +328,18 @@ impl BrowserApp {
             BackgroundEvent::PageLoaded { epoch, result } if epoch == self.epoch => {
                 self.page_loaded(result)
             }
-            BackgroundEvent::FaviconReady {
-                epoch,
-                url,
-                image: Some(image),
-            } if epoch == self.epoch => {
-                self.favicons.store(&url, image.clone());
-                self.bar.set_favicon(Some(image));
-                self.repaint();
+            BackgroundEvent::FaviconReady { epoch, url, image } => {
+                self.favicon_busy = false;
+                if epoch == self.epoch
+                    && let Some(image) = image
+                {
+                    self.favicons.store(&url, image.clone());
+                    self.bar.set_favicon(Some(image));
+                    self.repaint();
+                }
+                if let Some(url) = self.pending_favicon.take() {
+                    self.favicon(url);
+                }
             }
             BackgroundEvent::Runner(notice) => self.notice(*notice),
             BackgroundEvent::FrameReady => self.present_finished_frames(),
