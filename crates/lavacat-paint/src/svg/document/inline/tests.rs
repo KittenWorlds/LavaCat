@@ -211,3 +211,59 @@ fn failed_targets_are_charged_and_batches_do_not_share_quotas() {
     }
     assert_eq!(batch.rasterize(half, SIZE).err(), Some(SvgError::Limit));
 }
+
+#[test]
+fn cap_layers_share_the_batch_budget_even_on_a_later_failure() {
+    use crate::svg::LineCap;
+    let shape = Node {
+        name: Some("path"),
+        attributes: &[("d", "M4 4Z")],
+        paint: Some(InlinePaint {
+            stroke: Some(StrokePaint {
+                cap: LineCap::Round,
+                ..StrokePaint::new(
+                    Color {
+                        r: 255,
+                        g: 0,
+                        b: 0,
+                        a: 128,
+                    },
+                    4.,
+                )
+            }),
+            fill: None,
+            opacity: 0.5,
+        }),
+        ..ROOT
+    };
+    let mut batch = InlineBatch {
+        layer_pixels: 2 * MAX_LAYER_PIXELS - 2 * 64,
+        ..Default::default()
+    };
+    let invalid = Node {
+        name: Some("path"),
+        attributes: &[("d", "M?")],
+        ..ROOT
+    };
+    let failed = Node {
+        children: &[shape, invalid],
+        ..ROOT
+    };
+    assert!(matches!(
+        batch.rasterize(failed, SIZE),
+        Err(SvgError::Invalid)
+    ));
+    assert_eq!(batch.layer_pixels, 2 * MAX_LAYER_PIXELS);
+    let target = Node {
+        children: &[shape],
+        ..ROOT
+    };
+    assert!(matches!(
+        batch.rasterize(target, SIZE),
+        Err(SvgError::Limit)
+    ));
+    let mut fresh = InlineBatch::default();
+    let pixel = fresh.rasterize(target, SIZE).unwrap().pixel(4, 4).unwrap();
+    assert_eq!(pixel, [255, 0, 0, 64]);
+    assert_eq!(fresh.layer_pixels, 128);
+}

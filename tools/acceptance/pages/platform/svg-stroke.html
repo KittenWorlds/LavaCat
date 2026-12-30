@@ -18,6 +18,11 @@
     <path id="top" d="M32 20H160" stroke-linecap="butt"/>
     <path d="M32 48H160" stroke-linecap="round"/>
     <path d="M32 76H160" stroke-linecap="square"/>
+    <g stroke-width="12">
+      <path d="M12 20H12"/>
+      <path d="M12 48H12" stroke-linecap="round"/>
+      <path d="M180 76Z" stroke-linecap="square"/>
+    </g>
     <g stroke="#7b3d9c">
       <path d="M16 140L32 112L48 140"/>
       <path d="M80 140L96 112L112 140" stroke-linejoin="round"/>
@@ -25,7 +30,7 @@
     </g>
   </g>
 </svg>
-<p>上方三条线的端点依次为平头、圆头和方头。下方三个紫色转角依次为尖角、圆角和斜切角。</p>
+<p>上方三条线的端点依次为平头、圆头和方头。第二行左边有圆点，第三行右边有方点。下方三个紫色转角依次为尖角、圆角和斜切角。</p>
 <p>点击蓝色按钮后，第一条线变为方头，第一个尖角变为斜切角。再点一次恢复。</p>
 <script>
   document.getElementById("switch").addEventListener("click", function () {

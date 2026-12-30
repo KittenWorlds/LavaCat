@@ -366,3 +366,82 @@ fn invalid_stroke_geometry_and_oversize_miters_discard_the_whole_image() {
     assert!(test("stroke-miterlimit='4096'").is_ok());
     assert!(test("stroke-linejoin='round' stroke-miterlimit='5000'").is_ok());
 }
+
+#[test]
+fn zero_length_caps_distinguish_moveto_omitted_arcs_and_real_segments() {
+    let image = draw(
+        "stroke='red' stroke-width='8' stroke-linecap='round' fill='none'",
+        "<path d='M5 5 M15 5H15 M25 5ZM35 5A2 2 0 0 0 35 5'/><line x1='5' x2='5' y1='15' y2='15'/>
+         <path d='M15 15q0 0 0 0M25 15c0 0 0 0 0 0'/><path d='M35 15v0' stroke-linecap='butt'/>",
+    )
+    .unwrap();
+    for (x, y) in [(5, 5), (35, 5), (35, 15), (11, 1)] {
+        assert_eq!(image.pixel(x, y), Some([0; 4]), "{x} {y}");
+    }
+    for (x, y) in [(15, 5), (25, 5), (5, 15), (15, 15), (25, 15), (12, 5)] {
+        assert_eq!(image.pixel(x, y), Some(RED), "{x} {y}");
+    }
+}
+
+#[test]
+fn zero_length_caps_in_a_translucent_stroke_do_not_double_blend() {
+    let img = draw("", "<path d='M10 10L10 10M10 10H28M29 10Z' stroke='red' stroke-linecap='square' stroke-width='8' stroke-opacity='.5'/>").unwrap();
+    for (x, y) in [(6, 6), (10, 10), (23, 10), (32, 6)] {
+        assert_eq!(img.pixel(x, y), Some([255, 0, 0, 128]), "{x} {y}");
+    }
+    assert_eq!(img.pixel(33, 6), Some([0; 4]));
+}
+
+#[test]
+fn zero_length_caps_are_charged_with_segments_layers_and_transform_bounds() {
+    let dots = "M10 10Z".repeat(800);
+    let repeated = format!("<path d='{dots}'/>");
+    let base = "stroke='red' fill='none' stroke-width='8'";
+    let round = format!("{base} stroke-linecap='round'");
+    assert!(draw(base, &repeated).is_ok());
+    assert!(matches!(draw(&round, &repeated), Err(SvgError::Limit)));
+    for path in [
+        "<path d='M16384 0Z'/>",
+        "<path d='M8191 0Z' transform='scale(2)'/>",
+    ] {
+        assert!(matches!(draw(&round, path), Err(SvgError::Limit)), "{path}");
+    }
+    let translucent = format!("{round} stroke-opacity='.4'");
+    let spot = "<path d='M8 8Z'/>";
+    assert!(draw(&translucent, &spot.repeat(MAX_LAYERS)).is_ok());
+    assert!(matches!(
+        draw(&translucent, &spot.repeat(MAX_LAYERS + 1)),
+        Err(SvgError::Limit)
+    ));
+    assert!(draw(&round, &spot.repeat(MAX_LAYERS + 1)).is_ok());
+}
+
+#[test]
+fn an_open_curve_returning_to_its_origin_is_not_a_zero_length_subpath() {
+    use vello_cpu::kurbo::BezPath;
+    let ink = StrokePaint {
+        cap: LineCap::Square,
+        ..StrokePaint::new(Color::opaque(1, 2, 3), 8.0)
+    };
+    let mut path = BezPath::new();
+    path.move_to((5., 5.));
+    path.quad_to((6., 5.), (5., 5.));
+    path.move_to((5., 5.));
+    path.curve_to((5., 5.), (5., 6.), (5., 5.));
+    path.move_to((5., 5.));
+    assert!(ink.zero_caps(&path, Affine::IDENTITY, 0).unwrap().is_none());
+    path.close_path();
+    assert!(matches!(
+        ink.zero_caps(&path, Affine::IDENTITY, 0),
+        Err(SvgError::Limit)
+    ));
+    let img = draw(
+        "stroke='red' fill='none' stroke-width='4' stroke-linecap='square'",
+        "<path d='M0 0ZM10 0Z' transform='translate(10 10) scale(2)'/>",
+    )
+    .unwrap();
+    for x in [6, 13, 26, 33] {
+        assert_eq!(img.pixel(x, 6), Some(RED));
+    }
+    assert_eq!(img.pixel(14, 6), Some([0; 4]));
+}

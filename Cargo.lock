@@ -2419,7 +2419,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-paint"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "image",
  "lavacat-text",

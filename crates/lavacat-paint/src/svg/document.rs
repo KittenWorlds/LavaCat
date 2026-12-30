@@ -243,10 +243,19 @@ impl Builder {
                 checked_point(Point::new(rect.x0, rect.y0))?;
                 checked_point(Point::new(rect.x1, rect.y1))?;
             }
+            let mut caps = None;
             if let Some(ink) = paint.stroke {
                 let [a, b, c, d, _, _] = transform.as_coeffs();
                 let scale = (a.abs() + c.abs()).max(b.abs() + d.abs());
                 ink.check(scale)?;
+                ink.check(1.0)?;
+                let remaining = (MAX_SEGMENTS - self.scene.segments)
+                    .checked_sub(shape.cost)
+                    .ok_or(SvgError::Limit)?;
+                caps = ink.zero_caps(&shape.path, transform, remaining)?;
+                if caps.is_some() && ink.color.a < 255 {
+                    self.layers_left = self.layers_left.checked_sub(1).ok_or(SvgError::Limit)?;
+                }
             }
             self.scene.commands.push(Command::Transform(transform));
             self.scene.push_geometry(
@@ -255,6 +264,7 @@ impl Builder {
                 shape.bytes,
                 paint.fill,
                 paint.stroke,
+                caps,
             )?;
         } else {
             children(self)?;

@@ -496,6 +496,9 @@ def check_stroke_svg(browser, window):
             return rows[top + y][3*x:3*x+3]
 
         return (pixel(24, 12) == (green if trimmed else pale)
+                and pixel(12, 20) == pale and pixel(12, 48) == green
+                and pixel(6, 42) == pale and pixel(174, 70) == green
+                and pixel(185, 81) == green
                 and pixel(24, 40) == pale and pixel(25, 48) == green
                 and pixel(24, 68) == green and pixel(167, 83) == green
                 and pixel(32, 100) == (pale if trimmed else purple)
@@ -507,7 +510,7 @@ def check_stroke_svg(browser, window):
         if index:
             xdo("mousemove", "--window", window, "48", "57", "click", "1")
         ready(lambda: painted(state), browser, f"SVG-7 trim={state}")
-    print("SVG-7: butt/round/square, miter/round/bevel, limit twice", flush=True)
+    print("SVG-7: butt/round/square, zero-length caps, miter/round/bevel, limit twice", flush=True)
 
 
 def assert_svg_inert():

@@ -93,6 +93,7 @@ impl SvgScene {
             data.len(),
             fill,
             stroke.map(|(color, width)| StrokePaint::new(color, width)),
+            None,
         )
     }
 
@@ -103,7 +104,11 @@ impl SvgScene {
         bytes: usize,
         fill: Option<(Color, FillRule)>,
         stroke: Option<StrokePaint>,
+        caps: Option<BezPath>,
     ) -> Result<(), SvgError> {
+        let cost = cost
+            .checked_add(caps.as_ref().map_or(0, |path| path.elements().len()))
+            .ok_or(SvgError::Limit)?;
         if cost > MAX_SEGMENTS - self.segments || bytes > MAX_PATH_BYTES - self.bytes {
             return Err(SvgError::Limit);
         }
@@ -117,10 +122,27 @@ impl SvgScene {
             self.commands
                 .push(Command::FillPath(Arc::clone(&path), color, rule));
         }
-        if let Some(ink) = stroke
+        if let Some(mut ink) = stroke
             && ink.width > 0.0
         {
+            // 一次描边只混合一次。盖住同一像素的线帽与普通线段共享透明层。
+            let layer = caps.is_some() && ink.color.a < 255;
+            if layer {
+                self.commands
+                    .push(Command::PushOpacity(f32::from(ink.color.a) / 255.0));
+                ink.color.a = 255;
+            }
             self.commands.push(Command::StrokePath(path, ink));
+            if let Some(dots) = caps {
+                self.commands.push(Command::FillPath(
+                    Arc::new(dots),
+                    ink.color,
+                    FillRule::NonZero,
+                ));
+            }
+            if layer {
+                self.commands.push(Command::PopOpacity);
+            }
         }
         Ok(())
     }

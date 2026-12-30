@@ -68,7 +68,13 @@ impl InlineBatch {
             attributes: 0,
             bytes: 0,
         };
-        tree.visit(&mut builder, root, Affine::IDENTITY, 1)?;
+        // 合成组与半透明的零长线帽都占用图层。不成功的尝试同样收费。
+        let available = (2 * MAX_LAYER_PIXELS - tree.batch.layer_pixels) / pixels;
+        let initial = builder.layers_left.min(available as usize);
+        builder.layers_left = initial;
+        let result = tree.visit(&mut builder, root, Affine::IDENTITY, 1);
+        tree.batch.layer_pixels += (initial - builder.layers_left) as u64 * pixels;
+        result?;
         builder.scene.rasterize(size)
     }
 }
@@ -166,13 +172,6 @@ impl Tree<'_> {
             };
             Some(shape)
         };
-        if paint.opacity < 1.0 {
-            let area = u64::from(self.size.width) * u64::from(self.size.height);
-            if area > 2 * MAX_LAYER_PIXELS - self.batch.layer_pixels {
-                return Err(SvgError::Limit);
-            }
-            self.batch.layer_pixels += area;
-        }
         builder.emit(geometry, transform, paint, |builder| {
             for child in node.children() {
                 self.visit(builder, child, transform, depth + 1)?;

@@ -66,6 +66,11 @@ fn check_strokes(frame: &LayoutFrame, trimmed: bool) {
     let pale = [226, 234, 242, 255];
     for (x, y, expected) in [
         (24, 12, if trimmed { GREEN } else { pale }),
+        (12, 20, pale),
+        (12, 48, GREEN),
+        (6, 42, pale),
+        (174, 70, GREEN),
+        (185, 81, GREEN),
         (24, 40, pale),
         (25, 48, GREEN),
         (24, 68, GREEN),
