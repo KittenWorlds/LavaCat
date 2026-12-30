@@ -2292,7 +2292,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-css"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "cssparser",
  "lavacat-dom",

@@ -3,8 +3,9 @@
 //! 行为 ground truth：[CSS Syntax Module Level 3 §5](https://drafts.csswg.org/css-syntax-3/#parsing)。
 //!
 //! - 顶层按 rule list 消费：样式规则（qualified rule）产出 [`StyleRule`]，
-//!   at-rule 由 cssparser 按规范错误恢复整块跳过（§5.4）；文档开头
-//!   的 `@charset` 自动忽略。
+//!   文档开头的 `@charset` 自动忽略，未知 at-rule 按规范错误恢复跳过（§5.4）。
+//! - CSS Namespaces 3 §2：`@namespace` 的名称仅作标识符，永不解析或加载 URL。
+//!   绑定只用于当前样式表和内层 `@media` 中的选择器。
 //! - 样式规则 prelude 是选择器列表：任一选择器无效 → 整条规则丢弃（§5.3.2）。
 //! - 声明块逐条解析：单条声明无效只丢弃该条，其余保留（§5.5）。
 //! - 未知属性按无效声明处理；未知 at-rule（`@import` / `@supports` / …）整块跳过。
@@ -36,7 +37,7 @@
 
 #![cfg_attr(not(feature = "cascade"), allow(dead_code))]
 
-use crate::selector::{LavaCatSelector, parse_selector_list};
+use crate::selector::{LavaCatSelector, LavaCatSelectorParser, parse_selector_list};
 use crate::value::{
     BackgroundImageValue, BorderColorValue, BorderStyle, BorderWidthValue, DeclaredValue,
     PropertyId, PropertyValue, Rgba, TextDecorationColorValue, TextDecorationLineValue,
@@ -90,7 +91,11 @@ impl Stylesheet {
     }
 
     fn parse_inner(css: &str, viewport: Option<MediaViewport>) -> Stylesheet {
-        let mut rule_parser = StylesheetRuleParser { viewport };
+        let mut rule_parser = StylesheetRuleParser {
+            viewport,
+            namespaces: LavaCatSelectorParser::default(),
+            allow_namespace: true,
+        };
         let mut input = Parser::new(css);
         let mut rules = Vec::new();
         let mut font_faces = Vec::new();
@@ -100,6 +105,7 @@ impl Stylesheet {
             match group {
                 TopLevelRule::Style(style_rules) => rules.extend(style_rules),
                 TopLevelRule::FontFace(rule) => font_faces.push(rule),
+                TopLevelRule::Namespace => {}
             }
         }
         Stylesheet { rules, font_faces }
@@ -231,19 +237,25 @@ pub enum FontFaceDisplay {
 /// 元素）或一条 `@font-face` 规则。cssparser 要求两个 trait 的产出同型，
 /// 故用枚举承载后在 [`Stylesheet::parse_inner`] 分流。
 enum TopLevelRule {
+    Namespace,
     Style(Vec<StyleRule>),
     FontFace(FontFaceRule),
 }
 
-/// 顶层 at-rule 的 prelude：`@media` 查询或无 prelude 的 `@font-face`。
+/// 顶层 at-rule 的 prelude，解析成功后再按有无规则块分别处理。
 enum AtRulePrelude {
+    Namespace {
+        prefix: Option<String>,
+        name: String,
+    },
     Media(MediaQuery),
     FontFace,
 }
 
-/// 顶层样式表规则解析：接受样式规则、`@media`（带视口条件时求值）
-/// 与 `@font-face`。
+/// 顶层样式表规则解析，命名空间只允许出现在有效样式规则和其他受支持规则之前。
 struct StylesheetRuleParser {
+    namespaces: LavaCatSelectorParser,
+    allow_namespace: bool,
     /// `@media` 求值条件；`None` 时 `@media` 不命中（整块丢弃）。
     viewport: Option<MediaViewport>,
 }
@@ -257,7 +269,8 @@ impl<'i> QualifiedRuleParser<'i> for StylesheetRuleParser {
         &mut self,
         input: &mut Parser<'i>,
     ) -> Result<Self::Prelude, ParseError<Self::Error>> {
-        parse_selector_list(input).map_err(|_| ParseError::<()>::unexpected_token())
+        parse_selector_list(&self.namespaces, input)
+            .map_err(|_| ParseError::<()>::unexpected_token())
     }
 
     fn parse_block<'t>(
@@ -266,6 +279,7 @@ impl<'i> QualifiedRuleParser<'i> for StylesheetRuleParser {
         _start: &cssparser::ParserState,
         input: &mut Parser<'i>,
     ) -> Result<Self::QualifiedRule, ParseError<Self::Error>> {
+        self.allow_namespace = false;
         let selector_text = prelude
             .iter()
             .map(LavaCatSelector::to_css_string)
@@ -291,7 +305,15 @@ impl<'i> AtRuleParser<'i> for StylesheetRuleParser {
         name: cssparser::CowRcStr<'i>,
         input: &mut Parser<'i>,
     ) -> Result<Self::Prelude, ParseError<Self::Error>> {
-        if name.eq_ignore_ascii_case("media") {
+        if self.allow_namespace && name.eq_ignore_ascii_case("namespace") {
+            let prefix = input
+                .try_parse(Parser::expect_ident_cloned)
+                .ok()
+                .map(|v| v.to_string());
+            let name = input.expect_url_or_string()?.to_string();
+            input.expect_exhausted()?;
+            Ok(AtRulePrelude::Namespace { prefix, name })
+        } else if name.eq_ignore_ascii_case("media") {
             parse_media_query(input)
                 .map(AtRulePrelude::Media)
                 .ok_or_else(ParseError::<()>::unexpected_token)
@@ -306,17 +328,32 @@ impl<'i> AtRuleParser<'i> for StylesheetRuleParser {
         }
     }
 
+    fn rule_without_block(
+        &mut self,
+        prelude: Self::Prelude,
+        _start: &cssparser::ParserState,
+    ) -> Result<Self::AtRule, ()> {
+        let AtRulePrelude::Namespace { prefix, name } = prelude else {
+            return Err(());
+        };
+        self.namespaces.declare_namespace(prefix, &name);
+        Ok(TopLevelRule::Namespace)
+    }
+
     fn parse_block<'t>(
         &mut self,
         prelude: Self::Prelude,
         _start: &cssparser::ParserState,
         input: &mut Parser<'i>,
     ) -> Result<Self::AtRule, ParseError<Self::Error>> {
+        // 带块的 @namespace 不得改变绑定，也不妨碍后续有效声明。
         match prelude {
+            AtRulePrelude::Namespace { .. } => Err(ParseError::unexpected_token()),
             AtRulePrelude::Media(query) => {
+                self.allow_namespace = false;
                 // 内层按 rule list 解析（块必须整体消费后再决定去留）；
                 // 嵌套 at-rule 在内层解析器里按未知拒绝
-                let mut inner = MediaQueryRuleParser;
+                let mut inner = MediaQueryRuleParser(&self.namespaces);
                 let mut rules = Vec::new();
                 for group in RuleBodyParser::new(input, &mut inner).flatten() {
                     rules.extend(group);
@@ -332,6 +369,7 @@ impl<'i> AtRuleParser<'i> for StylesheetRuleParser {
                 }))
             }
             AtRulePrelude::FontFace => {
+                self.allow_namespace = false;
                 // 描述符块：逐条解析，非法描述符就地丢弃（CSS Fonts 4 §4）
                 let mut descriptors = FontFaceDescriptorsParser;
                 let mut items = Vec::new();
@@ -348,14 +386,14 @@ impl<'i> AtRuleParser<'i> for StylesheetRuleParser {
 }
 
 /// `@media` 块内层规则解析：只接受样式规则，声明与嵌套 at-rule 拒绝。
-struct MediaQueryRuleParser;
+struct MediaQueryRuleParser<'a>(&'a LavaCatSelectorParser);
 
-impl<'i> DeclarationParser<'i> for MediaQueryRuleParser {
+impl<'i> DeclarationParser<'i> for MediaQueryRuleParser<'_> {
     type Declaration = Vec<StyleRule>;
     type Error = ();
 }
 
-impl<'i> QualifiedRuleParser<'i> for MediaQueryRuleParser {
+impl<'i> QualifiedRuleParser<'i> for MediaQueryRuleParser<'_> {
     type Prelude = Vec<LavaCatSelector>;
     type QualifiedRule = Vec<StyleRule>;
     type Error = ();
@@ -364,7 +402,7 @@ impl<'i> QualifiedRuleParser<'i> for MediaQueryRuleParser {
         &mut self,
         input: &mut Parser<'i>,
     ) -> Result<Self::Prelude, ParseError<Self::Error>> {
-        parse_selector_list(input).map_err(|_| ParseError::<()>::unexpected_token())
+        parse_selector_list(self.0, input).map_err(|_| ParseError::<()>::unexpected_token())
     }
 
     fn parse_block<'t>(
@@ -387,13 +425,13 @@ impl<'i> QualifiedRuleParser<'i> for MediaQueryRuleParser {
 }
 
 // 嵌套 at-rule（@media 内再套 @media / @supports 等）不支持，默认拒绝。
-impl<'i> AtRuleParser<'i> for MediaQueryRuleParser {
+impl<'i> AtRuleParser<'i> for MediaQueryRuleParser<'_> {
     type Prelude = ();
     type AtRule = Vec<StyleRule>;
     type Error = ();
 }
 
-impl<'i> RuleBodyItemParser<'i, Vec<StyleRule>, ()> for MediaQueryRuleParser {
+impl<'i> RuleBodyItemParser<'i, Vec<StyleRule>, ()> for MediaQueryRuleParser<'_> {
     // @media 块内不解析声明（顶层声明本身非法），只解析样式规则
     fn parse_declarations(&self) -> bool {
         false

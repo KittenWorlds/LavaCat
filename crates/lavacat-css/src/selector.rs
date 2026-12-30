@@ -24,7 +24,9 @@
 #![cfg_attr(not(feature = "cascade"), allow(dead_code))]
 
 use std::borrow::Borrow;
+use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 
 use cssparser::ToCss;
 use lavacat_dom::{
@@ -53,18 +55,18 @@ const MATHML_NAMESPACE_URL: &str = "http://www.w3.org/1998/Math/MathML";
 /// 进程内稳定（`DefaultHasher`），不跨进程。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Atom {
-    string: String,
+    // 一个命名空间 URI 可在大量选择器上复用，不按命中次数复制长字符串。
+    string: Arc<str>,
     hash: u32,
 }
 
 impl Atom {
-    fn new(string: impl Into<String>) -> Self {
-        let string = string.into();
+    fn new(string: &str) -> Self {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         string.hash(&mut hasher);
         Self {
-            string,
+            string: Arc::from(string),
             hash: hasher.finish() as u32,
         }
     }
@@ -155,12 +157,36 @@ impl SelectorImpl for LavaCatSelectorImpl {
 /// 选择器解析器配置：启用 Selectors 4 的 `:is()` / `:where()` / `:has()` 与
 /// `:nth-child(An+B of S)`（crate 支持、规范定稿的特性）。
 ///
-/// 非结构伪类、伪元素、`@namespace` 前缀与 shadow DOM 相关语法按默认实现拒绝。
-pub(crate) struct LavaCatSelectorParser;
+/// CSS Namespaces 3 §2.2：每份样式表独立持有绑定，DOM 查询使用空绑定。
+/// 选择器库负责区分元素、属性、通配符和未声明前缀。
+#[derive(Default)]
+pub(crate) struct LavaCatSelectorParser {
+    default: Option<Atom>,
+    prefixes: HashMap<String, Atom>,
+}
+
+impl LavaCatSelectorParser {
+    pub(crate) fn declare_namespace(&mut self, prefix: Option<String>, name: &str) {
+        let namespace = Atom::from(name);
+        if let Some(prefix) = prefix {
+            self.prefixes.insert(prefix, namespace);
+        } else {
+            self.default = Some(namespace);
+        }
+    }
+}
 
 impl selectors::parser::Parser<'_> for LavaCatSelectorParser {
     type Impl = LavaCatSelectorImpl;
     type Error = SelectorParseErrorKind;
+
+    fn default_namespace(&self) -> Option<Atom> {
+        self.default.clone()
+    }
+
+    fn namespace_for_prefix(&self, prefix: &Atom) -> Option<Atom> {
+        self.prefixes.get(atom_str(prefix)).cloned()
+    }
 
     fn parse_is_and_where(&self) -> bool {
         true
@@ -195,9 +221,10 @@ impl LavaCatSelector {
 ///
 /// 列表中任一选择器无效时整体返回 `Err`（样式规则按 CSS Syntax §5.3 丢弃）。
 pub(crate) fn parse_selector_list(
+    namespaces: &LavaCatSelectorParser,
     input: &mut cssparser::Parser<'_>,
 ) -> Result<Vec<LavaCatSelector>, ()> {
-    let list = SelectorList::parse(&LavaCatSelectorParser, input, ParseRelative::No)
+    let list = SelectorList::parse(namespaces, input, ParseRelative::No)
         .map_err(|_: cssparser::ParseError<SelectorParseErrorKind>| ())?;
     Ok(list
         .slice()
@@ -255,7 +282,7 @@ pub fn scoped_matches<'a>(
 /// 解析选择器文本。
 fn parse_selector_text(selector_text: &str) -> Result<Vec<LavaCatSelector>, SelectorError> {
     let mut parser = cssparser::Parser::new(selector_text);
-    parse_selector_list(&mut parser).map_err(|_| SelectorError)
+    parse_selector_list(&LavaCatSelectorParser::default(), &mut parser).map_err(|_| SelectorError)
 }
 
 /// 对元素逐一匹配已解析选择器列表，任一命中即真。

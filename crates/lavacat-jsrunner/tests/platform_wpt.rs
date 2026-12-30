@@ -241,6 +241,78 @@ fn svg_fill_rule_wpt() {
     eprintln!("SVG fill-rule native 6/6");
 }
 
+// CSS Namespaces 3 §2. Use the original sheets and known element namespaces
+// of these fixed reftests. The host parser handles HTML, not standalone XML.
+#[test]
+fn css_namespace_wpt() {
+    use lavacat_dom::Namespace;
+    let mut assertions = 0;
+    for (name, sha256, tag, namespaces) in [
+        (
+            "scope-001",
+            "b1fd473f3fc1fa7fa7956b1a77bb83ed7d91e6d631fcc5823c5ebfe0b92c7eaf",
+            "test",
+            &["test"][..],
+        ),
+        (
+            "syntax-012",
+            "5c7708a3479fab89e587238ceb371d6260988155f76778b57d3f3518de824aa5",
+            "test",
+            &["test-a", "test-b", "test-c"][..],
+        ),
+        (
+            "prefix-003",
+            "b71808717a3ba2ef159bdd7281825d37f98fc223dc0267af784e54cb2728416a",
+            "t",
+            &[""][..],
+        ),
+    ] {
+        let source = pinned_source(&format!("css/css-namespaces/{name}.xml"), sha256);
+        let mut doc = parse_document(&source, Default::default());
+        let targets: Vec<_> = elements(&doc)
+            .filter(|id| matches!(doc.node(*id), Some(NodeKind::Element(node)) if node.name == tag))
+            .collect();
+        assert_eq!(targets.len(), namespaces.len(), "{name}");
+        for (&target, &namespace) in targets.iter().zip(namespaces) {
+            let Some(NodeKind::Element(node)) = doc.node_mut(target) else {
+                unreachable!()
+            };
+            let declared = node
+                .attributes
+                .iter()
+                .find(|a| a.name == "xmlns")
+                .map_or("", |a| a.value.as_str());
+            assert_eq!(declared, namespace, "{name}");
+            node.namespace = if namespace.is_empty() {
+                Namespace::None
+            } else {
+                Namespace::Other(namespace.to_owned())
+            };
+        }
+        let sheets: Vec<_> = collect_style_resources(&doc)
+            .into_iter()
+            .map(|item| {
+                let StyleResource::Inline { css } = item else {
+                    panic!("external sheet in {name}")
+                };
+                Stylesheet::parse(&css)
+            })
+            .collect();
+        assert_eq!(sheets.len(), if name == "prefix-003" { 1 } else { 2 });
+        let styles = compute_document_styles(&doc, &sheets.iter().collect::<Vec<_>>(), None);
+        for target in targets {
+            assert_eq!(
+                styles[&target].background_color,
+                Rgba::opaque(0, 255, 0),
+                "{name}"
+            );
+            assertions += 1;
+        }
+    }
+    assert_eq!(assertions, 5);
+    eprintln!("CSS namespace native {assertions}/5");
+}
+
 #[test]
 fn platform_wpt() {
     let baseline: Vec<Baseline> =

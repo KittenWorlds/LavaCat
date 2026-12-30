@@ -23,6 +23,16 @@ cargo test --locked -p lavacat-jsrunner --features process-tests --test platform
 六项必须全部通过，独立输出 `SVG fill-rule native 6/6`。这里不执行外部脚本，
 不验证 CSSOM 序列化、XML 页面加载或像素，不并入下方的 63 项基线。
 
+## CSS 命名空间的独立原生断言
+
+`css_namespace_wpt` 使用同一版本、同一许可证的三份上游原件。
+对 `css/css-namespaces/` 下的 `scope-001.xml`、`syntax-012.xml`、
+`prefix-003.xml` 逐个核对 SHA-256。经 HTML 解析器提取原样式表，
+在测试中核对并赋予目标元素各自的命名空间，随后运行生产选择器与级联。
+五个目标的背景都必须为亮绿色，覆盖样式表隔离、空白和注释、空命名空间。
+该组只检查计算值，不加载外部资源、运行 XML 导航或比较截图。
+独立输出 `CSS namespace native 5/5`，不并入其他基线。
+
 ## DOM 与 CSS 基线
 
 [集成测试](../../platform_wpt.rs) 在 Linux 上强制核验页面进程的操作系统隔离。

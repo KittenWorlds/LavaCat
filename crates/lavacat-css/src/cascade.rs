@@ -1732,6 +1732,8 @@ fn relative_weight(parent_weight: f32, bolder: bool) -> f32 {
 }
 
 #[cfg(test)]
+mod namespace_tests;
+#[cfg(test)]
 mod svg_tests;
 
 #[cfg(test)]
