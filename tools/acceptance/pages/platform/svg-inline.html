@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>SVG 内联图标</title>
+<style>
+  @namespace v url("http://www.w3.org/2000/svg");
+  body { margin: 0; background-color: white; color: #163334; font: 16px/24px sans-serif; }
+  #switch { width: 336px; line-height: 42px; text-align: center; color: white; background-color: #115b84; }
+  #icons { width: 120px; margin: 16px 24px; color: #14776b; background-color: #e2eaf2; }
+  #icons.purple { color: #7b3d9c; }
+  v|svg { display: block; }
+  v|svg > v|circle { fill: #f9ac35; }
+  p { margin: 8px 24px; }
+</style>
+<body>
+<div id="switch">切换图标颜色</div>
+<div id="icons">
+  <svg width="120" height="80" viewBox="0 0 40 40" fill="currentColor">
+    <title>猫脸</title>
+    <rect width="40" height="40"/>
+    <g transform="translate(4 4)" style="fill:white">
+      <path d="M4 5L11 9Q16 7 21 9L28 5V19C28 31 4 31 4 19Z"/>
+      <g fill="currentColor">
+        <circle cx="11" cy="16" r="2"/><circle cx="21" cy="16" r="2"/>
+        <path d="M14 20H18L16 22Z"/>
+      </g>
+    </g>
+    <defs><rect width="40" height="40" fill="#d7154c"/></defs>
+    <image href="svg-skipped-inline.png"/>
+  </svg>
+  <svg width="120" height="80" viewBox="0 0 40 40" preserveAspectRatio="none">
+    <rect width="40" height="40" fill="currentColor"/>
+    <circle cx="20" cy="20" r="10" fill="red"/>
+  </svg>
+  <svg width="120" height="80" viewBox="0 0 40 40" preserveAspectRatio="xMidYMid slice">
+    <rect width="40" height="40" fill="currentColor"/>
+    <circle cx="20" cy="20" r="10" fill="red"/>
+  </svg>
+  <svg width="120" height="16">
+    <rect width="120" height="16" fill="#d7154c"/>
+    <path d="M1 1 L?"/>
+  </svg>
+</div>
+<p>首行白色猫脸居中，左右各留 20px。下两行分别是橙色椭圆和正圆，末行只有浅色背景。</p>
+<p>点击蓝色按钮，三行的青色变为紫色，再点一次恢复。没有红色，内嵌图片请求数为零。</p>
+<script>
+  document.getElementById("switch").addEventListener("click", function () {
+    const icons = document.getElementById("icons");
+    icons.setAttribute("class", icons.getAttribute("class") === "purple" ? "" : "purple");
+  });
+</script>
+</body>
+</html>

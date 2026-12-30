@@ -62,6 +62,20 @@ fn aspect_ratio(text: &str) -> Result<AspectRatio, SvgError> {
 }
 
 impl Viewport {
+    // The containing block already supplied a concrete size. Geometry hints
+    // may have been overridden by CSS and must not be read a second time.
+    pub(super) fn inline(
+        size: Size,
+        bounds: Option<&str>,
+        alignment: Option<&str>,
+    ) -> Result<Self, SvgError> {
+        Ok(Self {
+            intrinsic: size,
+            view_box: bounds.map(view_box).transpose()?,
+            aspect: alignment.map(aspect_ratio).transpose()?.unwrap_or_default(),
+        })
+    }
+
     pub fn parse(root: Node<'_, '_>) -> Result<Self, SvgError> {
         let view_box = root.attribute("viewBox").map(view_box).transpose()?;
         let aspect = root

@@ -270,6 +270,15 @@ pub fn build_scene_at_with_highlights(
     scene_and_pool(page, root, origin_x, origin_y, highlights).0
 }
 
+// 缓存只在本次场景构建中按节点复用。内联图的样式、几何与可用宽度
+// 均可因 DOM 或视口变化而改变，故下一次场景构建重新读取。
+#[derive(Default)]
+struct ImagePool {
+    ids: HashMap<NodeId, usize>,
+    #[cfg(feature = "svg")]
+    inline: lavacat_paint::svg::InlineBatch,
+}
+
 pub(crate) fn scene_and_pool(
     page: &Page,
     root: &Fragment,
@@ -278,7 +287,7 @@ pub(crate) fn scene_and_pool(
     highlights: &[LayoutRect],
 ) -> (Scene, HashMap<NodeId, usize>) {
     let mut scene = Scene::default();
-    let mut pool: HashMap<NodeId, usize> = HashMap::new();
+    let mut pool = ImagePool::default();
     // §14.2 传播源（html 优先、body 回落）：emit 内被传播的元素不再自绘
     // 背景（搬移语义）；全树只查一次，递归透传。
     let canvas_source = canvas_background_source(page);
@@ -302,7 +311,7 @@ pub(crate) fn scene_and_pool(
         &highlights,
         canvas_source,
     );
-    (scene, pool)
+    (scene, pool.ids)
 }
 
 /// 文本装饰带的经验度量（em 单位；无字体 underline 度量可用——T0 报告
@@ -322,7 +331,7 @@ fn emit(
     origin_x: f32,
     origin_y: f32,
     scene: &mut Scene,
-    pool: &mut HashMap<NodeId, usize>,
+    pool: &mut ImagePool,
     highlights: &[LayoutRect],
     canvas_source: Option<NodeId>,
 ) {
@@ -904,9 +913,15 @@ pub fn canvas_background_commands(
     commands
 }
 
-/// `node` 是否为 HTML 命名空间的 `<img>`（块级替换路径的判定）。
+/// 块级替换元素（HTML 图像、视频和内联 SVG）。
 fn is_image_node(document: &Document, node: NodeId) -> bool {
     use lavacat_dom::{Namespace, NodeKind};
+    #[cfg(feature = "svg")]
+    if matches!(document.node(node), Some(NodeKind::Element(e))
+        if e.namespace == Namespace::Svg && e.name == "svg")
+    {
+        return true;
+    }
     matches!(
         document.node(node),
         Some(NodeKind::Element(data))
@@ -1139,25 +1154,29 @@ fn draw_image_at(
     node: NodeId,
     rect: PaintRect,
     scene: &mut Scene,
-    pool: &mut HashMap<NodeId, usize>,
+    pool: &mut ImagePool,
 ) {
     #[cfg(feature = "media")]
-    if crate::media::draw_video(page, node, rect, scene, pool) {
+    if crate::media::draw_video(page, node, rect, scene, &mut pool.ids) {
         return;
     }
-    let index = match pool.get(&node) {
+    let index = match pool.ids.get(&node) {
         Some(index) => *index,
         None => {
             let source = page.images.get(&node).cloned();
             #[cfg(feature = "svg")]
-            let source = source.or_else(|| page.svg_images.image(node, rect.width, rect.height));
+            let source = source
+                .or_else(|| page.svg_images.image(node, rect.width, rect.height))
+                .or_else(|| {
+                    crate::svg::inline_image(page, node, rect.width, rect.height, &mut pool.inline)
+                });
             let Some(source) = source else {
                 return;
             };
             let index = scene.images.len();
             // Arc 引用计数共享像素：同一节点多图与跨帧重建均零拷贝（M1）
             scene.images.push(source);
-            pool.insert(node, index);
+            pool.ids.insert(node, index);
             index
         }
     };
@@ -1180,7 +1199,7 @@ fn push_strip(scene: &mut Scene, x: f32, y: f32, width: f32, height: f32, color:
     }
 }
 
-fn to_color(rgba: Rgba) -> Color {
+pub(crate) fn to_color(rgba: Rgba) -> Color {
     Color {
         r: rgba.r,
         g: rgba.g,

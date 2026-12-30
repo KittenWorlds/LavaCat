@@ -202,3 +202,103 @@ fn inline_svg_two_definite_axes_override_the_ratio_for_block_layout() {
         [(200., 10.), (200., 20.)]
     );
 }
+
+fn render_inline(html: &str, css: &str) -> Vec<Arc<Image>> {
+    use crate::pipeline::{build_scene, layout_page, load_page};
+    let page = load_page(html, css);
+    let root = layout_page(&page, &lavacat_text::ParleyTextShaper::new(), 600.).unwrap();
+    build_scene(&page, &root).images
+}
+
+#[test]
+fn inline_svg_paints_current_color_and_group_transform_from_the_dom() {
+    let icons = render_inline(
+        r#"<div style="color:red"><svg width="40" height="20" viewBox="0 0 10 10" fill="currentColor">
+          <defs><rect width="10" height="10" fill="orange"/></defs>
+          <g transform="translate(2 0)"><rect class="mark" width="4" height="10"/></g>
+          <g style="display:none"><rect width="10" height="10" fill="red"/></g>
+        </svg></div>"#,
+        r#"@namespace v url("http://www.w3.org/2000/svg"); v|rect.mark {color:#1655bb}"#,
+    );
+    assert_eq!(icons.len(), 1);
+    let icon = &icons[0];
+    assert_eq!((icon.width, icon.height), (40, 20));
+    assert_eq!(icon.pixel(12, 8), Some([0; 4]));
+    assert_eq!(icon.pixel(16, 8), Some([22, 85, 187, 255]));
+    assert_eq!(icon.pixel(24, 8), Some([0; 4]));
+}
+
+#[test]
+fn inline_svg_paints_block_and_inline_shapes_with_group_opacity() {
+    let icons = render_inline(
+        r#"<svg style="display:block" width="24" height="12" viewBox="0 0 1 1" preserveAspectRatio="none">
+             <g opacity=".5"><rect width="1" height="1" fill="blue"/><circle cx=".5" cy=".5" r=".4" fill="blue"/></g>
+           </svg><svg width="10" height="10">
+             <path fill="red" style="fill: lime; fill-rule: evenodd" d="M0 0H10V10H0Z M3 3H7V7H3Z"/>
+           </svg>"#,
+        "",
+    );
+    assert_eq!(icons.len(), 2);
+    for x in [1, 12, 22] {
+        let [r, g, b, a] = icons[0].pixel(x, 6).unwrap();
+        assert_eq!([r, g, b], [0, 0, 255]);
+        assert!((127..=128).contains(&a));
+    }
+    assert_eq!(icons[1].pixel(1, 5), Some([0, 255, 0, 255]));
+    assert_eq!(icons[1].pixel(5, 5), Some([0; 4]));
+}
+
+#[test]
+fn inline_svg_budget_failures_do_not_leak_partial_pixels_or_hide_siblings() {
+    let too_deep = format!("{}{}", "<g>".repeat(32), "</g>".repeat(32));
+    let too_many = "<rect/>".repeat(1024);
+    let huge_path = format!("<path d='M1 1{}'/>", "A1 1 0 0 0 1 1".repeat(4097));
+    let valid = "<svg width='4' height='4'><rect width='4' height='4' fill='blue'/></svg>";
+    for invalid in [
+        too_deep.as_str(),
+        too_many.as_str(),
+        huge_path.as_str(),
+        "<g transform='scale(30000)'/>",
+        "<path d='M1 1L30000 5'/>",
+        "<path d='M1 1L2 2' stroke='black' stroke-width='32' transform='scale(40)'/>",
+        "<rect width='-1'/>",
+    ] {
+        let html = format!(
+            "<svg width='8' height='8'><rect width='8' height='8' fill='red'/>{invalid}</svg>{valid}"
+        );
+        let images = render_inline(&html, "");
+        assert_eq!(images.len(), 1, "expected only the sibling image");
+        assert_eq!(images[0].pixel(1, 1), Some([0, 0, 255, 255]));
+    }
+}
+
+#[test]
+fn inline_svg_active_and_non_rendering_subtrees_preserve_safe_siblings() {
+    let icons = render_inline(
+        r#"<svg width="30" height="10" fill="red" onload="invalid()">
+        <g transform="scale(0)"><rect width="30" height="10"/></g>
+        <title>graphic</title>
+        <desc><img src="never.png"></desc>
+        <foreignObject><svg><rect width="30" height="10"/></svg></foreignObject>
+        <script>invalid()</script><use href="no.svg"/><image href="other.png"/>
+        <unknown><rect width="30" height="10"/></unknown>
+        <svg width="30" height="10"><rect width="30" height="10"/></svg>
+        <path d=""/><line x1="0" y1="5" x2="30" y2="5" stroke="currentColor"
+            color="blue" stroke-width="4" stroke-opacity=".5"/>
+    </svg>"#,
+        "",
+    );
+    assert_eq!(icons.len(), 1);
+    assert_eq!(icons[0].pixel(12, 1), Some([0; 4]));
+    assert_eq!(icons[0].pixel(12, 5), Some([0, 0, 255, 128]));
+}
+
+#[test]
+fn inline_svg_zero_or_over_budget_targets_do_not_erase_a_later_icon() {
+    let icons = render_inline(
+        "<svg width='0' height='20'/><svg width='4097' height='20'/><svg width='2000' height='2000'/><svg width='12' height='8'><ellipse cx='6' cy='4' rx='6' ry='4' fill='red'/></svg>",
+        "",
+    );
+    assert_eq!(icons.len(), 1);
+    assert_eq!(icons[0].pixel(6, 4), Some([255, 0, 0, 255]));
+}

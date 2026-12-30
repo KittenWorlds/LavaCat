@@ -1,6 +1,8 @@
 //! 只读的 SVG 2 secure static mode 图标子集。绘制前验证整棵树。
 
+mod inline;
 mod style;
+pub use inline::{InlineBatch, InlineNode, InlinePaint};
 mod viewport;
 
 use roxmltree::{Document, Node, ParsingOptions};
@@ -92,12 +94,7 @@ impl<'a> SvgDocument<'a> {
     /// # Errors
     /// 图形无效、超过总预算或光栅化失败时返回错误，不返回部分结果。
     pub fn rasterize(&self, size: Size) -> Result<Image, SvgError> {
-        validate_size(size)?;
-        let pixels = u64::from(size.width) * u64::from(size.height);
-        let mut builder = Builder {
-            scene: SvgScene::default(),
-            layers_left: MAX_LAYERS.min((MAX_LAYER_PIXELS / pixels) as usize),
-        };
+        let mut builder = Builder::new(size)?;
         builder.visit(
             self.tree.root_element(),
             Style::default(),
@@ -175,22 +172,33 @@ struct Builder {
 }
 
 impl Builder {
+    fn new(size: Size) -> Result<Self, SvgError> {
+        validate_size(size)?;
+        let pixels = u64::from(size.width) * u64::from(size.height);
+        Ok(Self {
+            scene: SvgScene::default(),
+            layers_left: MAX_LAYERS.min((MAX_LAYER_PIXELS / pixels) as usize),
+        })
+    }
+
     fn visit(
         &mut self,
         node: Node<'_, '_>,
         inherited: Style,
         parent: Affine,
     ) -> Result<(), SvgError> {
-        let transform = style::transform(node, parent)?;
+        let name = node.tag_name().name();
+        let transform = style::transform(node.attribute("transform"), name == "svg", parent)?;
         if transform.determinant() == 0.0 {
             return Ok(());
         }
-        let container = matches!(node.tag_name().name(), "svg" | "g");
+        let container = matches!(name, "svg" | "g");
         let geometry = if container {
             None
         } else {
             let Some(shape) = geometry::shape(
-                node,
+                name,
+                |key| node.attribute(key),
                 MAX_SEGMENTS - self.scene.segments,
                 MAX_PATH_BYTES - self.scene.bytes,
             )?
@@ -200,7 +208,31 @@ impl Builder {
             Some(shape)
         };
         let style = inherited.inherit(node)?;
-        let opacity = style::opacity(node.attribute("opacity"), 1.0)?;
+        let paint = InlinePaint {
+            opacity: style::opacity(node.attribute("opacity"), 1.0)?,
+            fill: style.fill(),
+            stroke: style.stroke(),
+        };
+        self.emit(geometry, transform, paint, |builder| {
+            for child in node.children().filter(Node::is_element) {
+                builder.visit(child, style, transform)?;
+            }
+            Ok(())
+        })
+    }
+
+    // Shared for XML presentation attributes and computed HTML/SVG styles.
+    fn emit(
+        &mut self,
+        geometry: Option<geometry::Geometry>,
+        transform: Affine,
+        paint: InlinePaint,
+        children: impl FnOnce(&mut Self) -> Result<(), SvgError>,
+    ) -> Result<(), SvgError> {
+        let opacity = paint.opacity;
+        if !(0.0..=1.0).contains(&opacity) {
+            return Err(SvgError::Invalid);
+        }
         if opacity < 1.0 {
             self.layers_left = self.layers_left.checked_sub(1).ok_or(SvgError::Limit)?;
             self.scene.commands.push(Command::PushOpacity(opacity));
@@ -211,18 +243,23 @@ impl Builder {
                 checked_point(Point::new(rect.x0, rect.y0))?;
                 checked_point(Point::new(rect.x1, rect.y1))?;
             }
+            if let Some((_, width)) = paint.stroke {
+                let [a, b, c, d, _, _] = transform.as_coeffs();
+                let scale = (a.abs() + c.abs()).max(b.abs() + d.abs());
+                if scale * f64::from(width) > 1024.0 {
+                    return Err(SvgError::Limit);
+                }
+            }
             self.scene.commands.push(Command::Transform(transform));
             self.scene.push_geometry(
                 shape.path,
                 shape.cost,
                 shape.bytes,
-                style.fill(),
-                style.stroke(transform)?,
+                paint.fill,
+                paint.stroke,
             )?;
         } else {
-            for child in node.children().filter(Node::is_element) {
-                self.visit(child, style, transform)?;
-            }
+            children(self)?;
         }
         if opacity < 1.0 {
             self.scene.commands.push(Command::PopOpacity);

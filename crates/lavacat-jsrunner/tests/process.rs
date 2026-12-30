@@ -10,6 +10,10 @@ mod svg_inert;
 #[path = "process/svg_images.rs"]
 mod svg_images;
 
+#[cfg(feature = "svg")]
+#[path = "process/svg_inline.rs"]
+mod svg_inline;
+
 #[cfg(debug_assertions)]
 #[path = "process/svg_icon.rs"]
 mod svg_icon;

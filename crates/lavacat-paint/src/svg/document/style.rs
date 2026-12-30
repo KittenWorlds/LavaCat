@@ -68,8 +68,12 @@ fn checked(transform: Affine) -> Result<Affine, SvgError> {
     Ok(transform)
 }
 
-pub(super) fn transform(node: Node<'_, '_>, parent: Affine) -> Result<Affine, SvgError> {
-    let Some(text) = node.attribute("transform") else {
+pub(super) fn transform(
+    text: Option<&str>,
+    root: bool,
+    parent: Affine,
+) -> Result<Affine, SvgError> {
+    let Some(text) = text else {
         return checked(parent);
     };
     let t = text
@@ -77,11 +81,7 @@ pub(super) fn transform(node: Node<'_, '_>, parent: Affine) -> Result<Affine, Sv
         .map_err(|_| SvgError::Invalid)?;
     let local = checked(Affine::new([t.a, t.b, t.c, t.d, t.e, t.f]))?;
     // SVG 2 §8.5：最外层 svg 的 transform 在 viewBox 之外。
-    checked(if node.tag_name().name() == "svg" {
-        local * parent
-    } else {
-        parent * local
-    })
+    checked(if root { local * parent } else { parent * local })
 }
 
 #[derive(Clone, Copy)]
@@ -144,18 +144,12 @@ impl Style {
             .map(|ink| (ink.resolve(self.color, self.fill_opacity), self.fill_rule))
     }
 
-    pub fn stroke(self, transform: Affine) -> Result<Option<(Color, f32)>, SvgError> {
-        let Some(ink) = self.stroke else {
-            return Ok(None);
-        };
-        let [a, b, c, d, _, _] = transform.as_coeffs();
-        let scale = (a.abs() + c.abs()).max(b.abs() + d.abs());
-        if scale * f64::from(self.stroke_width) > 1024.0 {
-            return Err(SvgError::Limit);
-        }
-        Ok(Some((
-            ink.resolve(self.color, self.stroke_opacity),
-            self.stroke_width,
-        )))
+    pub fn stroke(self) -> Option<(Color, f32)> {
+        self.stroke.map(|ink| {
+            (
+                ink.resolve(self.color, self.stroke_opacity),
+                self.stroke_width,
+            )
+        })
     }
 }

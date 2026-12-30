@@ -1,6 +1,5 @@
 //! SVG 2 §10. 基本图形与路径共用一个预算，生成几何后再做变换边界检查。
 
-use roxmltree::Node;
 use svgtypes::{Length, LengthUnit, NumberListParser};
 use vello_cpu::kurbo::{BezPath, Circle, Ellipse, Line, PathEl, Point, Rect, Shape};
 
@@ -51,12 +50,13 @@ fn points(data: &str, close: bool, limit: usize) -> Result<BezPath, SvgError> {
     Ok(path)
 }
 
-pub(super) fn shape(
-    node: Node<'_, '_>,
+pub(super) fn shape<'a>(
+    name: &str,
+    attribute: impl Fn(&str) -> Option<&'a str>,
     limit: usize,
     bytes_left: usize,
 ) -> Result<Option<Geometry>, SvgError> {
-    let attr = |name: &str| length(node.attribute(name).unwrap_or("0"));
+    let attr = |name: &str| length(attribute(name).unwrap_or("0"));
     let dimension = |name| {
         let value = attr(name)?;
         if value < 0.0 {
@@ -66,12 +66,9 @@ pub(super) fn shape(
     };
     let mut bytes = 0;
     let mut cost = 0;
-    let name = node.tag_name().name();
     let path = match name {
         "path" | "polyline" | "polygon" => {
-            let data = node
-                .attribute(if name == "path" { "d" } else { "points" })
-                .unwrap_or("");
+            let data = attribute(if name == "path" { "d" } else { "points" }).unwrap_or("");
             bytes = data.len();
             if bytes > bytes_left {
                 return Err(SvgError::Limit);
@@ -94,7 +91,7 @@ pub(super) fn shape(
                 return Ok(None);
             }
             let rect = Rect::new(x, y, x + w, y + h);
-            let (rx, ry) = match (node.attribute("rx"), node.attribute("ry")) {
+            let (rx, ry) = match (attribute("rx"), attribute("ry")) {
                 (None, None) => (0.0, 0.0),
                 (Some(_), None) => (dimension("rx")?, dimension("rx")?),
                 (None, Some(_)) => (dimension("ry")?, dimension("ry")?),

@@ -2403,7 +2403,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-page"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "image",
  "lavacat-css",
@@ -2419,7 +2419,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-paint"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "image",
  "lavacat-text",

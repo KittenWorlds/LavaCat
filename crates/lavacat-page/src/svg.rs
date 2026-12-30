@@ -1,6 +1,9 @@
 //! HTML §4.8.4 图片在页面进程中的受限 SVG 分支。
 //! 图像字节仅由浏览器代理交付。内联 SVG 从已解析的 HTML DOM 读取。缓存与预算随导航销毁，不进入共享帧。
 
+mod inline;
+pub(crate) use inline::image as inline_image;
+
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 use lavacat_dom::{Document, NodeId, NodeKind};
