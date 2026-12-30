@@ -13,11 +13,15 @@
 //! `rem` 支持字号、行高、font 简写中的对应值，以及下列支持视口单位的盒级长度。
 //! 边框线宽、grid 轨道等其他属性尚不支持 `rem`。
 //! 已知偏差（按需再补，见本轮 goal.md 非目标）：`ex` / `ch` 等
-//! 相对单位、`currentcolor`、`color-mix()` 等函数色、`display` 的多关键字
+//! 相对单位、`color-mix()` 等函数色、`display` 的多关键字
 //! 语法与 ruby 内部盒、`var()` 均视为无效声明（浏览器会接受其中的合法值）。
 //! 视口单位（`vw`/`vh`/`vmin`/`vmax`）只在盒级长度属性（width/height/min/max、
 //! flex-basis、inset、margin、padding、gap、border-radius）上接受；`font-size` /
 //! `border-width` / `line-height` 上的视口单位视为无效声明。
+//!
+//! SVG 2 §13 静态画笔支持实色、`none` 与 `currentColor`。描边宽度仅支持
+//! 数字与绝对长度。URL 画笔、上下文画笔和回退列表不在此子集中。
+//! `color` 自身支持 `currentColor`，背景等通用颜色槽尚未全部支持。
 //!
 //! K2 绘制扩展基础档（记偏差）：`text-decoration-line` 只认单关键字
 //! （多关键字空格列表与 `blink` 不识别）；`text-decoration-style` 解析存储、
@@ -82,6 +86,26 @@ impl Rgba {
     }
 }
 
+/// SVG 2 §13.2 的静态画笔子集。URL、上下文画笔与回退列表暂不支持。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SvgPaint {
+    /// 不填充或不描边。
+    None,
+    /// 在使用值阶段取当前形状的 `color`，继承时保留关键字。
+    CurrentColor,
+    /// 指定的 sRGB 颜色。
+    Color(Rgba),
+}
+
+/// SVG 2 §13.4.2 的填充判定规则。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SvgFillRule {
+    /// 环绕数非零。
+    NonZero,
+    /// 穿越边界次数为奇数。
+    EvenOdd,
+}
+
 /// 级联引擎认识的最小属性集合。
 ///
 /// 只覆盖当前管线需要的属性；新属性随消费方（layout / text / paint）落地时加入，
@@ -92,6 +116,20 @@ pub enum PropertyId {
     Display,
     /// `color`。
     Color,
+    /// `fill`。
+    Fill,
+    /// `stroke`。
+    Stroke,
+    /// `fill-rule`。
+    FillRule,
+    /// `stroke-width`。
+    StrokeWidth,
+    /// `fill-opacity`。
+    FillOpacity,
+    /// `stroke-opacity`。
+    StrokeOpacity,
+    /// `opacity`。
+    Opacity,
     /// `background-color`。
     BackgroundColor,
     /// `font-size`。
@@ -245,6 +283,13 @@ impl PropertyId {
         match self {
             PropertyId::Display => "display",
             PropertyId::Color => "color",
+            PropertyId::Fill => "fill",
+            PropertyId::Stroke => "stroke",
+            PropertyId::FillRule => "fill-rule",
+            PropertyId::StrokeWidth => "stroke-width",
+            PropertyId::FillOpacity => "fill-opacity",
+            PropertyId::StrokeOpacity => "stroke-opacity",
+            PropertyId::Opacity => "opacity",
             PropertyId::BackgroundColor => "background-color",
             PropertyId::FontSize => "font-size",
             PropertyId::FontWeight => "font-weight",
@@ -324,9 +369,16 @@ impl PropertyId {
     /// （CSS Syntax：声明名匹配大小写不敏感）。
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        const ALL: [PropertyId; 74] = [
+        const ALL: [PropertyId; 81] = [
             PropertyId::Display,
             PropertyId::Color,
+            PropertyId::Fill,
+            PropertyId::Stroke,
+            PropertyId::FillRule,
+            PropertyId::StrokeWidth,
+            PropertyId::FillOpacity,
+            PropertyId::StrokeOpacity,
+            PropertyId::Opacity,
             PropertyId::BackgroundColor,
             PropertyId::FontSize,
             PropertyId::FontWeight,
@@ -444,6 +496,14 @@ pub enum PropertyValue {
     FontStyle(FontStyleValue),
     /// 颜色值。
     Color(Rgba),
+    /// SVG 的 `fill`、`stroke` 静态画笔。
+    SvgPaint(SvgPaint),
+    /// SVG 的 `fill-rule`。
+    FillRule(SvgFillRule),
+    /// SVG 的 `stroke-width`，以用户单位计。
+    StrokeWidth(f32),
+    /// `opacity`、`fill-opacity` 或 `stroke-opacity`，范围为 0..=1。
+    Opacity(f32),
     /// `font-size` 值。
     FontSize(FontSizeValue),
     /// `font-weight` 值。
@@ -1311,7 +1371,13 @@ pub(crate) fn parse_declared_value(
     property: PropertyId,
     input: &mut Parser<'_>,
 ) -> Result<(DeclaredValue, bool), ()> {
-    if let Ok(keyword) = input.try_parse(parse_css_wide_keyword) {
+    // CSS Color 4 #currentcolor-color：color 自身的 currentColor 取继承色。
+    let keyword = if property == PropertyId::Color && try_parse_ident(input, "currentcolor") {
+        Some(CssWideKeyword::Inherit)
+    } else {
+        input.try_parse(parse_css_wide_keyword).ok()
+    };
+    if let Some(keyword) = keyword {
         let important = input.try_parse(parse_important).is_ok();
         // CSS-wide 关键字不允许再拼接其他值
         // （CSS Cascade 5：关键字是完整的 <declaration-value>）。
@@ -1353,6 +1419,14 @@ fn parse_property_value(property: PropertyId, input: &mut Parser<'_>) -> Result<
         PropertyId::TextAlign => parse_text_align(input).map(PropertyValue::TextAlign),
         PropertyId::FontStyle => parse_font_style(input).map(PropertyValue::FontStyle),
         PropertyId::Color => parse_color(input).map(PropertyValue::Color),
+        PropertyId::Fill | PropertyId::Stroke => {
+            parse_svg_paint(input).map(PropertyValue::SvgPaint)
+        }
+        PropertyId::FillRule => parse_fill_rule(input).map(PropertyValue::FillRule),
+        PropertyId::StrokeWidth => parse_stroke_width(input).map(PropertyValue::StrokeWidth),
+        PropertyId::Opacity | PropertyId::FillOpacity | PropertyId::StrokeOpacity => {
+            parse_opacity(input).map(PropertyValue::Opacity)
+        }
         PropertyId::FontSize => parse_font_size(input).map(PropertyValue::FontSize),
         PropertyId::FontWeight => parse_font_weight(input).map(PropertyValue::FontWeight),
         PropertyId::FontFamily => parse_font_family(input).map(PropertyValue::FontFamily),
@@ -2859,6 +2933,42 @@ fn generic_family(name: &str) -> Option<&'static str> {
     GENERICS
         .into_iter()
         .find(|generic| generic.eq_ignore_ascii_case(name))
+}
+
+// SVG 2 §13.2, §13.4, §13.5。值中不解析 paint server 或其他引用。
+fn parse_svg_paint(input: &mut Parser<'_>) -> Result<SvgPaint, ()> {
+    if try_parse_ident(input, "none") {
+        Ok(SvgPaint::None)
+    } else if try_parse_ident(input, "currentcolor") {
+        Ok(SvgPaint::CurrentColor)
+    } else {
+        parse_color(input).map(SvgPaint::Color)
+    }
+}
+
+fn parse_fill_rule(input: &mut Parser<'_>) -> Result<SvgFillRule, ()> {
+    if try_parse_ident(input, "nonzero") {
+        Ok(SvgFillRule::NonZero)
+    } else if try_parse_ident(input, "evenodd") {
+        Ok(SvgFillRule::EvenOdd)
+    } else {
+        Err(())
+    }
+}
+
+fn parse_stroke_width(input: &mut Parser<'_>) -> Result<f32, ()> {
+    let width = match input.next().map_err(|_| ())? {
+        Token::Number { value, .. } => sanitize_number(*value),
+        Token::Dimension { value, unit, .. } => length_to_px(*value, unit),
+        _ => None,
+    };
+    width.filter(|value| *value >= 0.0).ok_or(())
+}
+
+// CSS Color 4 §3.2、SVG 2 §13.4.3、§13.5.2。保留浮点精度直到绘制。
+fn parse_opacity(input: &mut Parser<'_>) -> Result<f32, ()> {
+    let alpha = parse_alpha(input)?;
+    alpha.is_finite().then(|| alpha.clamp(0.0, 1.0)).ok_or(())
 }
 
 /// 解析 `<color>`（[CSS Color 4 §5](https://drafts.csswg.org/css-color-4/#color-syntax)）：

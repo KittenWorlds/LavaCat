@@ -6,13 +6,12 @@
 //! - 字号计算：[CSS Fonts 4 §2.5](https://drafts.csswg.org/css-fonts-4/#font-size-prop)
 //! - 相对字重：[CSS Fonts 4 §2.2.1](https://drafts.csswg.org/css-fonts-4/#relative-weights)
 //!
-//! 本轮只有 author origin（UA 样式表未引入），故排序桶为：
-//! importance → 内联样式 → 特异度 → 源顺序。`revert` 回退到 UA origin，
-//! 而 UA 无声明，等价于 initial。
+//! 本层支持 UA 与作者来源。SVG 2 §6.6 的表现属性先于作者样式表，
+//! 重要性、内联样式、特异度与源顺序沿用普通声明的级联。暂将 revert 视为 initial。
 
 use std::collections::HashMap;
 
-use lavacat_dom::{Document, NodeId, NodeKind};
+use lavacat_dom::{Document, Namespace, NodeId, NodeKind};
 
 use crate::parser::{Declaration, MediaViewport, StyleRule, Stylesheet, parse_inline_style};
 use crate::selector::{LavaCatSelector, atom_str, match_element_selectors};
@@ -23,14 +22,44 @@ use crate::value::{
     FontSizeValue, FontStyleValue, FontWeightValue, GapValue, GridAutoFlowValue, GridTrackList,
     InsetValue, JustifyContentValue, LineHeightValue, MAX_CSS_LENGTH, MarginValue, OverflowValue,
     OverflowWrapValue, PaddingValue, PositionValue, PropertyId, PropertyValue, Rgba, SizeValue,
-    SpacingValue, TabSizeValue, TextAlignValue, TextDecorationColorValue, TextDecorationLineValue,
-    TextDecorationStyleValue, TextIndentValue, ViewportUnit, WhiteSpaceValue, WordBreakValue,
-    ZIndexValue,
+    SpacingValue, SvgFillRule, SvgPaint, TabSizeValue, TextAlignValue, TextDecorationColorValue,
+    TextDecorationLineValue, TextDecorationStyleValue, TextIndentValue, ViewportUnit,
+    WhiteSpaceValue, WordBreakValue, ZIndexValue, parse_declared_value,
 };
 
 /// 本层 UA 的 medium 字号基准（CSS Fonts 4 §2.5：initial 值由 UA 决定，
 /// 对齐浏览器默认 16px；绝对尺寸关键字按 §2.5.1 缩放系数相对它计算）。
 pub(crate) const MEDIUM_FONT_SIZE: f32 = 16.0;
+
+/// SVG 2 §13 的可继承绘制属性。HTML 祖先也可指定这些属性。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SvgStyle {
+    /// 内部填充。currentColor 在形状上求使用值。
+    pub fill: SvgPaint,
+    /// 描边画笔。
+    pub stroke: SvgPaint,
+    /// 复杂路径的内部判定。
+    pub fill_rule: SvgFillRule,
+    /// 非负描边宽度，单位为当前 SVG 用户单位。
+    pub stroke_width: f32,
+    /// 填充画笔的不透明度，范围为 0..=1。
+    pub fill_opacity: f32,
+    /// 描边画笔的不透明度，范围为 0..=1。
+    pub stroke_opacity: f32,
+}
+
+impl Default for SvgStyle {
+    fn default() -> Self {
+        Self {
+            fill: SvgPaint::Color(Rgba::opaque(0, 0, 0)),
+            stroke: SvgPaint::None,
+            fill_rule: SvgFillRule::NonZero,
+            stroke_width: 1.0,
+            fill_opacity: 1.0,
+            stroke_opacity: 1.0,
+        }
+    }
+}
 
 /// 一个元素的 computed style（属性集随管线逐轮扩展）。
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +68,10 @@ pub struct ComputedStyle {
     pub display: DisplayValue,
     /// `color`。
     pub color: Rgba,
+    /// SVG 2 §13 的静态绘制属性。
+    pub svg: SvgStyle,
+    /// CSS Color 4 §3.2，非继承。此轮仅用于 SVG 合成。
+    pub opacity: f32,
     /// `background-color`。
     pub background_color: Rgba,
     /// `background-image`（CSS Backgrounds 3 §2；不继承；基础档仅
@@ -219,6 +252,8 @@ impl ComputedStyle {
         Self {
             display: DisplayValue::Inline,
             color: Rgba::opaque(0, 0, 0),
+            svg: SvgStyle::default(),
+            opacity: 1.0,
             background_color: Rgba::transparent(),
             background_image: BackgroundImageValue::None,
             font_size: MEDIUM_FONT_SIZE,
@@ -282,6 +317,12 @@ impl PropertyId {
         matches!(
             self,
             Self::Color
+                | Self::Fill
+                | Self::Stroke
+                | Self::FillRule
+                | Self::StrokeWidth
+                | Self::FillOpacity
+                | Self::StrokeOpacity
                 | Self::FontSize
                 | Self::FontWeight
                 | Self::FontStyle
@@ -304,9 +345,16 @@ impl PropertyId {
 /// 顺序承载计算依赖：`FontSize` 先于 `LineHeight`（百分比按自身字号折算）、
 /// `Color` 先于 border / text-decoration 颜色（currentcolor）、border style
 /// 先于 width（none/hidden 时宽度归零）。
-const PROPERTY_ORDER: [PropertyId; 74] = [
+const PROPERTY_ORDER: [PropertyId; 81] = [
     PropertyId::Display,
     PropertyId::Color,
+    PropertyId::Fill,
+    PropertyId::Stroke,
+    PropertyId::FillRule,
+    PropertyId::StrokeWidth,
+    PropertyId::FillOpacity,
+    PropertyId::StrokeOpacity,
+    PropertyId::Opacity,
     PropertyId::BackgroundColor,
     PropertyId::BackgroundImage,
     PropertyId::FontSize,
@@ -384,14 +432,15 @@ const PROPERTY_ORDER: [PropertyId; 74] = [
 /// 级联 origin 桶（CSS Cascade 5 §6.4，仅 UA 与 author 两个 origin；
 /// user origin 尚未引入）。
 ///
-/// 值越大优先级越高：UA 普通 < author 普通 < author `!important` <
+/// 值越大优先级越高：UA 普通 < SVG 表现属性 < author 普通 < author `!important` <
 /// UA `!important`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum OriginBucket {
     UaNormal = 0,
-    AuthorNormal = 1,
-    AuthorImportant = 2,
-    UaImportant = 3,
+    Presentation = 1,
+    AuthorNormal = 2,
+    AuthorImportant = 3,
+    UaImportant = 4,
 }
 
 /// 级联排序键（CSS Cascade 5 §6.4）。
@@ -405,6 +454,66 @@ struct CascadeKey {
     specificity: u32,
     rule_order: usize,
     declaration_order: usize,
+}
+
+// SVG 2 §6.6：表现属性按单个 CSS 值解析，不接受声明块或 !important。
+// 只匹配 SVG 元素上的无命名空间属性，属性名区分大小写。
+fn presentation_attributes(document: &Document, element: NodeId) -> Vec<Declaration> {
+    let Some(NodeKind::Element(data)) = document.node(element) else {
+        return Vec::new();
+    };
+    if data.namespace != Namespace::Svg {
+        return Vec::new();
+    }
+    data.attributes
+        .iter()
+        .filter_map(|attr| {
+            if attr.namespace != Namespace::None {
+                return None;
+            }
+            let property = match attr.name.as_str() {
+                "display" => PropertyId::Display,
+                "color" => PropertyId::Color,
+                "fill" => PropertyId::Fill,
+                "stroke" => PropertyId::Stroke,
+                "fill-rule" => PropertyId::FillRule,
+                "stroke-width" => PropertyId::StrokeWidth,
+                "fill-opacity" => PropertyId::FillOpacity,
+                "stroke-opacity" => PropertyId::StrokeOpacity,
+                "opacity" => PropertyId::Opacity,
+                _ => return None,
+            };
+            let mut input = cssparser::Parser::new(&attr.value);
+            let (value, false) = parse_declared_value(property, &mut input).ok()? else {
+                return None;
+            };
+            Some(Declaration {
+                property,
+                value,
+                important: false,
+            })
+        })
+        .collect()
+}
+
+// 特异度为零，先于任何作者样式（包括通配选择器的第一条声明）。
+fn presentation_matches(declarations: &[Declaration]) -> Vec<(CascadeKey, &Declaration)> {
+    declarations
+        .iter()
+        .enumerate()
+        .map(|(declaration_order, declaration)| {
+            (
+                CascadeKey {
+                    bucket: OriginBucket::Presentation,
+                    inline: false,
+                    specificity: 0,
+                    rule_order: 0,
+                    declaration_order,
+                },
+                declaration,
+            )
+        })
+        .collect()
 }
 
 /// 级联 origin（CSS Cascade 5 §6.4；user origin 尚未引入）。
@@ -840,7 +949,8 @@ pub fn cascade_in(
     let mut scratch = GatherScratch::default();
     let mut cache = InlineStyleCache::new();
     let inline = cache.declarations_of(document, element);
-    let mut matched: Vec<(CascadeKey, &Declaration)> = Vec::new();
+    let presentation = presentation_attributes(document, element);
+    let mut matched = presentation_matches(&presentation);
     collect_matched(
         document,
         element,
@@ -934,7 +1044,8 @@ fn walk(
                     scratch,
                 } = &mut *ctx;
                 let inline = cache.declarations_of(document, child);
-                let mut matched: Vec<(CascadeKey, &Declaration)> = Vec::new();
+                let presentation = presentation_attributes(document, child);
+                let mut matched = presentation_matches(&presentation);
                 collect_matched(
                     document,
                     child,
@@ -1084,6 +1195,27 @@ fn resolve_all(
             }
             (PropertyId::Color, Decision::Use(PropertyValue::Color(value))) => {
                 style.color = *value;
+            }
+            (PropertyId::Fill, Decision::Use(PropertyValue::SvgPaint(value))) => {
+                style.svg.fill = *value;
+            }
+            (PropertyId::Stroke, Decision::Use(PropertyValue::SvgPaint(value))) => {
+                style.svg.stroke = *value;
+            }
+            (PropertyId::FillRule, Decision::Use(PropertyValue::FillRule(value))) => {
+                style.svg.fill_rule = *value;
+            }
+            (PropertyId::StrokeWidth, Decision::Use(PropertyValue::StrokeWidth(value))) => {
+                style.svg.stroke_width = *value;
+            }
+            (PropertyId::FillOpacity, Decision::Use(PropertyValue::Opacity(value))) => {
+                style.svg.fill_opacity = *value;
+            }
+            (PropertyId::StrokeOpacity, Decision::Use(PropertyValue::Opacity(value))) => {
+                style.svg.stroke_opacity = *value;
+            }
+            (PropertyId::Opacity, Decision::Use(PropertyValue::Opacity(value))) => {
+                style.opacity = *value;
             }
             (PropertyId::BackgroundColor, Decision::Use(PropertyValue::Color(value))) => {
                 style.background_color = *value;
@@ -1366,6 +1498,15 @@ fn resolve_all(
                 match property {
                     PropertyId::Display => style.display = source.display,
                     PropertyId::Color => style.color = source.color,
+                    PropertyId::Fill => style.svg.fill = source.svg.fill,
+                    PropertyId::Stroke => style.svg.stroke = source.svg.stroke,
+                    PropertyId::FillRule => style.svg.fill_rule = source.svg.fill_rule,
+                    PropertyId::StrokeWidth => style.svg.stroke_width = source.svg.stroke_width,
+                    PropertyId::FillOpacity => style.svg.fill_opacity = source.svg.fill_opacity,
+                    PropertyId::StrokeOpacity => {
+                        style.svg.stroke_opacity = source.svg.stroke_opacity
+                    }
+                    PropertyId::Opacity => style.opacity = source.opacity,
                     PropertyId::BackgroundColor => style.background_color = source.background_color,
                     PropertyId::BackgroundImage => {
                         style.background_image = source.background_image.clone();
@@ -1589,6 +1730,9 @@ fn relative_weight(parent_weight: f32, bolder: bool) -> f32 {
         if bolder { parent_weight } else { 700.0 }
     }
 }
+
+#[cfg(test)]
+mod svg_tests;
 
 #[cfg(test)]
 mod tests {

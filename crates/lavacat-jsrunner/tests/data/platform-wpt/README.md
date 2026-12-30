@@ -1,7 +1,7 @@
 # WPT 平台子集第一批
 
 来源为 [web-platform-tests/wpt 的 5cd8e3fa](https://github.com/web-platform-tests/wpt/tree/5cd8e3fa0a6c4ca11fa565f7c0956802c8e0045d)，
-与 HTML tree-construction 的固定版本相同。10 份输入沿用上游路径和
+与 HTML tree-construction 的固定版本相同。首批 10 份输入沿用上游路径和
 [BSD-3-Clause 许可证](LICENSE.md)。两份 `css/selectors` 文件仅去掉末尾额外空行。
 其余输入与上游逐字节相同。`harness.js`、`baseline.json` 和本说明由 LavaCat 维护。
 无需下载资源、启动验收站或访问外网。
@@ -11,6 +11,19 @@
 ```sh
 cargo test --locked -p lavacat-jsrunner --features process-tests --test platform_wpt -- --nocapture
 ```
+
+## SVG 绘制属性的独立原生断言
+
+同一命令还运行 `svg_fill_rule_wpt`。三份 `svg/painting/parsing/fill-rule-*.svg`
+来自上方同一提交，沿用相同许可证，逐字节保留。读取前核对 SHA-256，
+再核对上游各条断言的输入。`valid` 与 `invalid` 分别经 CSS 声明解析器
+检查两个合法值和两个非法值。`computed` 在真实 SVG 命名空间的 g 元素上
+检查两个计算值，父元素使用相反的填充规则来识别静默回退。
+
+六项必须全部通过，独立输出 `SVG fill-rule native 6/6`。这里不执行外部脚本，
+不验证 CSSOM 序列化、XML 页面加载或像素，不并入下方的 63 项基线。
+
+## DOM 与 CSS 基线
 
 [集成测试](../../platform_wpt.rs) 在 Linux 上强制核验页面进程的操作系统隔离。
 Windows 和 macOS 采用当前受信嵌入模式，只运行已经审阅并校验摘要的本地输入。

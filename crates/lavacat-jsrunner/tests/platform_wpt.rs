@@ -181,6 +181,66 @@ fn rejects_lost_passes_missing_results_and_stale_failures() {
     assert_eq!(compare("PAT", "PAT"), Ok(()));
 }
 
+fn pinned_source(relative: &str, sha256: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/platform-wpt")
+        .join(relative);
+    let source = std::fs::read_to_string(path).unwrap();
+    use std::fmt::Write;
+    let mut digest = String::with_capacity(64);
+    for byte in Sha256::digest(source.as_bytes()) {
+        write!(digest, "{byte:02x}").unwrap();
+    }
+    assert_eq!(digest, sha256, "fixture changed: {}", relative);
+    source
+}
+
+// SVG 2 §13.4.2. Native assertions only. Keep these separate from the
+// two-engine DOM and native CSS baseline. No XML, script or URL is loaded.
+#[test]
+fn svg_fill_rule_wpt() {
+    use lavacat_css::{DeclaredValue, PropertyId, PropertyValue, SvgFillRule, parse_inline_style};
+    let valid = pinned_source(
+        "svg/painting/parsing/fill-rule-valid.svg",
+        "d859bc245189a7a66d1975f7eecf833b1208edd6d1ca67f5eb3ebd22b13269aa",
+    );
+    let invalid = pinned_source(
+        "svg/painting/parsing/fill-rule-invalid.svg",
+        "a7cb2c02235b2d10537ddee9759a0b67881dd580409ef4b54f78f561a01b1aff",
+    );
+    let computed = pinned_source(
+        "svg/painting/parsing/fill-rule-computed.svg",
+        "c30355b5d04165f91f1d169903d72f34e8fdaf2be98b0af7e3040e9f028111b9",
+    );
+    for (value, expected, other) in [
+        ("nonzero", SvgFillRule::NonZero, "evenodd"),
+        ("evenodd", SvgFillRule::EvenOdd, "nonzero"),
+    ] {
+        assert!(valid.contains(&format!(r#"test_valid_value("fill-rule", "{value}");"#)));
+        let declarations = parse_inline_style(&format!("fill-rule: {value}"));
+        assert_eq!(declarations.len(), 1);
+        assert_eq!(declarations[0].property, PropertyId::FillRule);
+        assert_eq!(
+            declarations[0].value,
+            DeclaredValue::Typed(PropertyValue::FillRule(expected))
+        );
+        assert!(computed.contains(&format!(r#"test_computed_value("fill-rule", "{value}");"#)));
+        // An opposite inherited value catches silent fallback even for nonzero.
+        let document = parse_document(
+            &format!("<svg fill-rule='{other}'><g id='target' style='fill-rule:{value}'/></svg>"),
+            Default::default(),
+        );
+        let target = find(&document, "id", "target");
+        let styles = compute_document_styles(&document, &[], None);
+        assert_eq!(styles[&target].svg.fill_rule, expected);
+    }
+    for value in ["auto", "nonzero evenodd"] {
+        assert!(invalid.contains(&format!(r#"test_invalid_value("fill-rule", "{value}");"#)));
+        assert!(parse_inline_style(&format!("fill-rule: {value}")).is_empty());
+    }
+    eprintln!("SVG fill-rule native 6/6");
+}
+
 #[test]
 fn platform_wpt() {
     let baseline: Vec<Baseline> =
@@ -219,16 +279,7 @@ fn platform_wpt() {
             "unexplained or stale exception: {}",
             row.path
         );
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/data/platform-wpt")
-            .join(&row.path);
-        let source = std::fs::read_to_string(path).unwrap();
-        use std::fmt::Write;
-        let mut digest = String::with_capacity(64);
-        for byte in Sha256::digest(source.as_bytes()) {
-            write!(digest, "{byte:02x}").unwrap();
-        }
-        assert_eq!(digest, row.sha256, "fixture changed: {}", row.path);
+        let source = pinned_source(&row.path, &row.sha256);
         let mut record = |engine: &str, actual: String| {
             let count = actual.matches('P').count();
             eprintln!("{engine} {} {count}/{} {actual}", row.path, actual.len());

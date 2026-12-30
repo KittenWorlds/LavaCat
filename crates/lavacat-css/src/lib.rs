@@ -32,8 +32,8 @@ mod value;
 
 #[cfg(feature = "cascade")]
 pub use cascade::{
-    ComputedStyle, Corners, Edges, InlineStyleCache, cascade, cascade_in, compute_document_styles,
-    compute_document_styles_in, compute_document_styles_in_with_cache,
+    ComputedStyle, Corners, Edges, InlineStyleCache, SvgStyle, cascade, cascade_in,
+    compute_document_styles, compute_document_styles_in, compute_document_styles_in_with_cache,
 };
 #[cfg(feature = "stylesheets")]
 pub use parser::{
@@ -53,7 +53,7 @@ pub use value::{
     GridTrack, GridTrackList, InsetValue, JustifyContentValue, LineHeightValue,
     LinearGradientValue, MAX_CSS_LENGTH, MarginValue, OverflowValue, OverflowWrapValue,
     PaddingValue, PositionValue, PropertyId, PropertyValue, Rgba, SizeValue, SpacingValue,
-    TabSizeValue, TextAlignValue, TextDecorationColorValue, TextDecorationLineValue,
-    TextDecorationStyleValue, TextIndentValue, ViewportUnit, WhiteSpaceValue, WordBreakValue,
-    ZIndexValue,
+    SvgFillRule, SvgPaint, TabSizeValue, TextAlignValue, TextDecorationColorValue,
+    TextDecorationLineValue, TextDecorationStyleValue, TextIndentValue, ViewportUnit,
+    WhiteSpaceValue, WordBreakValue, ZIndexValue,
 };
