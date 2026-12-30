@@ -5,13 +5,15 @@
 
 mod document;
 mod geometry;
+mod stroke;
+pub use stroke::{LineCap, LineJoin, StrokePaint};
 
 pub use document::{InlineBatch, InlineNode, InlinePaint, SvgDocument, view_box_dimensions};
 
 use std::sync::Arc;
 
 use svgtypes::{PathParser, PathSegment};
-use vello_cpu::kurbo::{self, BezPath, Cap, Join, PathEl, Point, Stroke};
+use vello_cpu::kurbo::{self, BezPath, PathEl, Point};
 
 use crate::{Color, Image, Size};
 
@@ -45,7 +47,7 @@ pub enum SvgError {
 #[derive(Debug)]
 enum Command {
     FillPath(Arc<BezPath>, Color, FillRule),
-    StrokePath(Arc<BezPath>, Color, f32),
+    StrokePath(Arc<BezPath>, StrokePaint),
     Transform(kurbo::Affine),
     PushOpacity(f32),
     PopOpacity,
@@ -85,7 +87,13 @@ impl SvgScene {
             return Err(SvgError::Limit);
         }
         let (path, cost) = parse_path(data, MAX_SEGMENTS - self.segments)?;
-        self.push_geometry(path, cost, data.len(), fill, stroke)
+        self.push_geometry(
+            path,
+            cost,
+            data.len(),
+            fill,
+            stroke.map(|(color, width)| StrokePaint::new(color, width)),
+        )
     }
 
     fn push_geometry(
@@ -94,18 +102,13 @@ impl SvgScene {
         cost: usize,
         bytes: usize,
         fill: Option<(Color, FillRule)>,
-        stroke: Option<(Color, f32)>,
+        stroke: Option<StrokePaint>,
     ) -> Result<(), SvgError> {
         if cost > MAX_SEGMENTS - self.segments || bytes > MAX_PATH_BYTES - self.bytes {
             return Err(SvgError::Limit);
         }
-        if let Some((_, width)) = stroke {
-            if !width.is_finite() || width < 0.0 {
-                return Err(SvgError::Invalid);
-            }
-            if width > 1024.0 {
-                return Err(SvgError::Limit);
-            }
+        if let Some(ink) = stroke {
+            ink.check(1.0)?;
         }
         let path = Arc::new(path);
         self.segments += cost;
@@ -114,10 +117,10 @@ impl SvgScene {
             self.commands
                 .push(Command::FillPath(Arc::clone(&path), color, rule));
         }
-        if let Some((color, width)) = stroke
-            && width > 0.0
+        if let Some(ink) = stroke
+            && ink.width > 0.0
         {
-            self.commands.push(Command::StrokePath(path, color, width));
+            self.commands.push(Command::StrokePath(path, ink));
         }
         Ok(())
     }
@@ -155,13 +158,9 @@ impl SvgScene {
                     });
                     context.fill_path(&path);
                 }
-                Command::StrokePath(path, color, width) => {
-                    context.set_paint(paint(color));
-                    context.set_stroke(
-                        Stroke::new(f64::from(width))
-                            .with_caps(Cap::Butt)
-                            .with_join(Join::Miter),
-                    );
+                Command::StrokePath(path, ink) => {
+                    context.set_paint(paint(ink.color));
+                    context.set_stroke(ink.kurbo());
                     context.stroke_path(&path);
                 }
             }

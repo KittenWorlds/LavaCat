@@ -456,3 +456,130 @@ fn svg_intrinsic_size_wpt() {
     }
     eprintln!("SVG sizing native {assertions}/10");
 }
+
+// SVG 2 §13.5.4–5. The pinned inputs use only two quoted arguments.
+// Check every call and keep these results independent of scripted WPT.
+#[test]
+fn svg_stroke_geometry_wpt() {
+    use lavacat_css::{DeclaredValue, PropertyValue, SvgLineCap, SvgLineJoin, parse_inline_style};
+    let mut counts = [0; 3];
+    for (name, sha256) in [
+        (
+            "stroke-linecap-computed",
+            "a29e7d84b6d9d37981a90660adc5fcf3587baf2a65e7e72bbf571cb93f25b747",
+        ),
+        (
+            "stroke-linecap-invalid",
+            "6f0e134920049208538a5407b13e80a9837725c9e6812db25444aa881682d8e6",
+        ),
+        (
+            "stroke-linecap-valid",
+            "641ded047d034f1546ff150192ee4e3c0186fee89bca65945d34b32502cb7b4a",
+        ),
+        (
+            "stroke-linejoin-computed",
+            "45e0c6be9243e67baa8d54cd5925940ba036109931ea8ffe2526d2d0f407e3bc",
+        ),
+        (
+            "stroke-linejoin-invalid",
+            "051c2efedec54744641dadb37adf3643a3319de32ac751ab6705e82192931a65",
+        ),
+        (
+            "stroke-linejoin-valid",
+            "685a8e3e1aaaf9d0853c91633a2d556ade6f3bb98c843a95c5a8a8a65db71648",
+        ),
+        (
+            "stroke-miterlimit-computed",
+            "98abf2a9a3f602da1278911e90a0b6c16dc24f2f04411e42223e77980743304a",
+        ),
+        (
+            "stroke-miterlimit-invalid",
+            "cb6c5441dc4df6cb8ca2fa4ba4ac8b620fffb3668dfbda15feaba7663e2cba6b",
+        ),
+        (
+            "stroke-miterlimit-valid",
+            "45d42129fe00c33b117265c2bc83399d00279c767054fce9977554ab455107bb",
+        ),
+    ] {
+        let source = pinned_source(&format!("svg/painting/parsing/{name}.svg"), sha256);
+        let (property, kind) = name.rsplit_once('-').unwrap();
+        let prefix = format!("test_{kind}_value(\"{property}\", \"");
+        for call in source
+            .lines()
+            .map(str::trim)
+            .filter(|s| s.starts_with("test_"))
+        {
+            let value = call
+                .strip_prefix(&prefix)
+                .unwrap()
+                .strip_suffix("\");")
+                .unwrap();
+            let css = format!("{property}: {value}");
+            let declarations = parse_inline_style(&css);
+            if kind == "invalid" {
+                assert!(declarations.is_empty(), "{call}");
+                counts[0] += 1;
+                continue;
+            }
+            assert_eq!(declarations.len(), 1, "{call}");
+            assert_eq!(declarations[0].property.as_str(), property);
+            let (expected, parent) = match (property, value) {
+                ("stroke-linecap", "butt") => {
+                    (PropertyValue::StrokeLinecap(SvgLineCap::Butt), "square")
+                }
+                ("stroke-linecap", "round") => {
+                    (PropertyValue::StrokeLinecap(SvgLineCap::Round), "butt")
+                }
+                ("stroke-linecap", "square") => {
+                    (PropertyValue::StrokeLinecap(SvgLineCap::Square), "butt")
+                }
+                ("stroke-linejoin", "miter") => {
+                    (PropertyValue::StrokeLinejoin(SvgLineJoin::Miter), "bevel")
+                }
+                ("stroke-linejoin", "round") => {
+                    (PropertyValue::StrokeLinejoin(SvgLineJoin::Round), "miter")
+                }
+                ("stroke-linejoin", "bevel") => {
+                    (PropertyValue::StrokeLinejoin(SvgLineJoin::Bevel), "miter")
+                }
+                ("stroke-linejoin", "miter-clip") => (
+                    PropertyValue::StrokeLinejoin(SvgLineJoin::MiterClip),
+                    "round",
+                ),
+                ("stroke-linejoin", "arcs") => {
+                    (PropertyValue::StrokeLinejoin(SvgLineJoin::Arcs), "round")
+                }
+                ("stroke-miterlimit", _) => {
+                    (PropertyValue::StrokeMiterlimit(value.parse().unwrap()), "4")
+                }
+                _ => panic!("unexpected WPT input {call}"),
+            };
+            assert_eq!(
+                declarations[0].value,
+                DeclaredValue::Typed(expected.clone()),
+                "{call}"
+            );
+            if kind == "valid" {
+                counts[1] += 1;
+                continue;
+            }
+            assert_eq!(kind, "computed");
+            let document = parse_document(
+                &format!("<svg {property}='{parent}'><g id='target' style='{css}'/></svg>"),
+                Default::default(),
+            );
+            let target = find(&document, "id", "target");
+            let svg = compute_document_styles(&document, &[], None)[&target].svg;
+            let actual = match property {
+                "stroke-linecap" => PropertyValue::StrokeLinecap(svg.stroke_linecap),
+                "stroke-linejoin" => PropertyValue::StrokeLinejoin(svg.stroke_linejoin),
+                "stroke-miterlimit" => PropertyValue::StrokeMiterlimit(svg.stroke_miterlimit),
+                _ => unreachable!(),
+            };
+            assert_eq!(actual, expected, "{call}");
+            counts[2] += 1;
+        }
+    }
+    assert_eq!(counts, [7, 12, 10]);
+    eprintln!("SVG stroke geometry native 29/29");
+}

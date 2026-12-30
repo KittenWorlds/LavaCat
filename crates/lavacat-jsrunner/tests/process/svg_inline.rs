@@ -53,3 +53,56 @@ fn inline_svg_repaints_after_click_and_restores_without_fetching() {
         runner.terminate();
     }
 }
+
+fn check_strokes(frame: &LayoutFrame, trimmed: bool) {
+    let scene = frame.scene_for_band(0., 900., |_| None);
+    let mut images = scene.commands.iter().filter_map(|cmd| match cmd {
+        Command::DrawImage { image, .. } => Some(&scene.images[*image]),
+        _ => None,
+    });
+    let image = images.next().unwrap();
+    assert!(images.next().is_none());
+    assert_eq!((image.width, image.height), (192, 156));
+    let pale = [226, 234, 242, 255];
+    for (x, y, expected) in [
+        (24, 12, if trimmed { GREEN } else { pale }),
+        (24, 40, pale),
+        (25, 48, GREEN),
+        (24, 68, GREEN),
+        (167, 83, GREEN),
+        (32, 100, if trimmed { pale } else { PURPLE }),
+        (32, 106, if trimmed { pale } else { PURPLE }),
+        (96, 100, pale),
+        (96, 106, PURPLE),
+        (160, 106, pale),
+        (160, 112, PURPLE),
+    ] {
+        assert_eq!(
+            image.pixel(x, y),
+            Some(expected),
+            "({x}, {y}) trimmed={trimmed}"
+        );
+    }
+}
+
+#[test]
+fn stroke_geometry_restyles_and_recovers_with_both_engines() {
+    let html = include_str!("../../../../tools/acceptance/pages/platform/svg-stroke.html");
+    for engine in [executable(), env!("CARGO_BIN_EXE_lavacat-jsrunner-boa")] {
+        let mut runner = launch(engine, 15);
+        let opened = runner.open_page(nav(html)).unwrap();
+        assert_eq!(opened.effects.title.as_deref(), Some("SVG 描边样式"));
+        assert_eq!(opened.effects.script_errors, 0);
+        let initial = opened.frame.unwrap();
+        check_strokes(&initial, false);
+        let click = runner
+            .turn(vec![pointer(PointerPhase::Down), pointer(PointerPhase::Up)])
+            .unwrap();
+        assert_eq!(click.effects.script_errors, 0);
+        check_strokes(&click.frame.unwrap(), true);
+        check_strokes(&initial, false);
+        runner.terminate();
+        check_strokes(&runner.recover_page().unwrap().frame.unwrap(), true);
+        runner.terminate();
+    }
+}

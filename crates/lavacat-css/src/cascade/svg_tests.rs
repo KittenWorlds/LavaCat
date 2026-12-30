@@ -94,6 +94,9 @@ fn svg_paints_inherit_as_keywords_but_group_opacity_does_not() {
             fill: SvgPaint::CurrentColor,
             stroke: SvgPaint::CurrentColor,
             stroke_width: 2.5,
+            stroke_linecap: SvgLineCap::Butt,
+            stroke_linejoin: SvgLineJoin::Miter,
+            stroke_miterlimit: 4.0,
             fill_rule: SvgFillRule::EvenOdd,
             fill_opacity: 0.75,
             stroke_opacity: 0.5,
@@ -223,4 +226,47 @@ fn svg_root_geometry_is_a_presentation_hint() {
     }
     assert_eq!(style("<body width='12'>", "body", "").width, Auto);
     assert_eq!(style("<svg><g width='25'/></svg>", "g", "").width, Auto);
+}
+
+#[test]
+fn svg_stroke_geometry_properties_are_typed_declarations() {
+    assert_eq!(
+        parse_inline_style("stroke-linecap: round; stroke-linejoin: bevel; stroke-miterlimit: .5")
+            .len(),
+        3
+    );
+    assert!(
+        parse_inline_style("stroke-linecap: flat; stroke-linejoin: square; stroke-miterlimit: -1")
+            .is_empty()
+    );
+}
+
+#[test]
+fn svg_stroke_inheritance_priority_initial_and_keyword_case() {
+    let html = "<body stroke-linecap='round'><svg stroke-linecap='square' stroke-linejoin='round' stroke-miterlimit='3.5'><g><path stroke-linecap='round'/></g></svg>";
+    assert_eq!(style(html, "body", "").svg.stroke_linecap, SvgLineCap::Butt);
+    let g = style(html, "g", "").svg;
+    assert_eq!(g.stroke_linecap, SvgLineCap::Square);
+    assert_eq!(g.stroke_linejoin, SvgLineJoin::Round);
+    assert_eq!(g.stroke_miterlimit, 3.5);
+    let inherit =
+        "path { stroke-linecap:inherit; stroke-linejoin:unset; stroke-miterlimit:inherit }";
+    assert_eq!(style(html, "path", inherit).svg, g);
+    let reset =
+        "path { stroke-linecap:initial; stroke-linejoin:initial; stroke-miterlimit:initial }";
+    assert_eq!(style(html, "path", reset).svg, SvgStyle::default());
+    let mixed = style(
+        html,
+        "path",
+        "path { stroke-linecap:buTT; stroke-linejoin:MiTer-CLiP; stroke-miterlimit: 8e-1 }",
+    )
+    .svg;
+    assert_eq!(mixed.stroke_linecap, SvgLineCap::Butt);
+    assert_eq!(mixed.stroke_linejoin, SvgLineJoin::MiterClip);
+    assert_eq!(mixed.stroke_miterlimit, 0.8);
+    let invalid = "path { stroke-linecap:flat; stroke-linejoin:miter bevel; stroke-miterlimit: -1; stroke-miterlimit:3px; stroke-miterlimit:1e9999 }";
+    let path = style(html, "path", invalid).svg;
+    assert_eq!(path.stroke_linecap, SvgLineCap::Round);
+    assert_eq!(path.stroke_linejoin, SvgLineJoin::Round);
+    assert_eq!(path.stroke_miterlimit, 3.5);
 }

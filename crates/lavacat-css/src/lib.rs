@@ -53,7 +53,7 @@ pub use value::{
     GridTrack, GridTrackList, InsetValue, JustifyContentValue, LineHeightValue,
     LinearGradientValue, MAX_CSS_LENGTH, MarginValue, OverflowValue, OverflowWrapValue,
     PaddingValue, PositionValue, PropertyId, PropertyValue, Rgba, SizeValue, SpacingValue,
-    SvgFillRule, SvgPaint, TabSizeValue, TextAlignValue, TextDecorationColorValue,
-    TextDecorationLineValue, TextDecorationStyleValue, TextIndentValue, ViewportUnit,
-    WhiteSpaceValue, WordBreakValue, ZIndexValue,
+    SvgFillRule, SvgLineCap, SvgLineJoin, SvgPaint, TabSizeValue, TextAlignValue,
+    TextDecorationColorValue, TextDecorationLineValue, TextDecorationStyleValue, TextIndentValue,
+    ViewportUnit, WhiteSpaceValue, WordBreakValue, ZIndexValue,
 };

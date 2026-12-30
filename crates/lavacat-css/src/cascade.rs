@@ -22,9 +22,9 @@ use crate::value::{
     FontSizeValue, FontStyleValue, FontWeightValue, GapValue, GridAutoFlowValue, GridTrackList,
     InsetValue, JustifyContentValue, LineHeightValue, MAX_CSS_LENGTH, MarginValue, OverflowValue,
     OverflowWrapValue, PaddingValue, PositionValue, PropertyId, PropertyValue, Rgba, SizeValue,
-    SpacingValue, SvgFillRule, SvgPaint, TabSizeValue, TextAlignValue, TextDecorationColorValue,
-    TextDecorationLineValue, TextDecorationStyleValue, TextIndentValue, ViewportUnit,
-    WhiteSpaceValue, WordBreakValue, ZIndexValue, parse_declared_value,
+    SpacingValue, SvgFillRule, SvgLineCap, SvgLineJoin, SvgPaint, TabSizeValue, TextAlignValue,
+    TextDecorationColorValue, TextDecorationLineValue, TextDecorationStyleValue, TextIndentValue,
+    ViewportUnit, WhiteSpaceValue, WordBreakValue, ZIndexValue, parse_declared_value,
 };
 
 /// 本层 UA 的 medium 字号基准（CSS Fonts 4 §2.5：initial 值由 UA 决定，
@@ -42,6 +42,12 @@ pub struct SvgStyle {
     pub fill_rule: SvgFillRule,
     /// 非负描边宽度，单位为当前 SVG 用户单位。
     pub stroke_width: f32,
+    /// 描边端点的形状。
+    pub stroke_linecap: SvgLineCap,
+    /// 描边转角的形状。
+    pub stroke_linejoin: SvgLineJoin,
+    /// 斜接长度与描边宽度之比的上限。
+    pub stroke_miterlimit: f32,
     /// 填充画笔的不透明度，范围为 0..=1。
     pub fill_opacity: f32,
     /// 描边画笔的不透明度，范围为 0..=1。
@@ -55,6 +61,9 @@ impl Default for SvgStyle {
             stroke: SvgPaint::None,
             fill_rule: SvgFillRule::NonZero,
             stroke_width: 1.0,
+            stroke_linecap: SvgLineCap::Butt,
+            stroke_linejoin: SvgLineJoin::Miter,
+            stroke_miterlimit: 4.0,
             fill_opacity: 1.0,
             stroke_opacity: 1.0,
         }
@@ -321,6 +330,9 @@ impl PropertyId {
                 | Self::Stroke
                 | Self::FillRule
                 | Self::StrokeWidth
+                | Self::StrokeLinecap
+                | Self::StrokeLinejoin
+                | Self::StrokeMiterlimit
                 | Self::FillOpacity
                 | Self::StrokeOpacity
                 | Self::FontSize
@@ -345,13 +357,16 @@ impl PropertyId {
 /// 顺序承载计算依赖：`FontSize` 先于 `LineHeight`（百分比按自身字号折算）、
 /// `Color` 先于 border / text-decoration 颜色（currentcolor）、border style
 /// 先于 width（none/hidden 时宽度归零）。
-const PROPERTY_ORDER: [PropertyId; 81] = [
+const PROPERTY_ORDER: [PropertyId; 84] = [
     PropertyId::Display,
     PropertyId::Color,
     PropertyId::Fill,
     PropertyId::Stroke,
     PropertyId::FillRule,
     PropertyId::StrokeWidth,
+    PropertyId::StrokeLinecap,
+    PropertyId::StrokeLinejoin,
+    PropertyId::StrokeMiterlimit,
     PropertyId::FillOpacity,
     PropertyId::StrokeOpacity,
     PropertyId::Opacity,
@@ -478,6 +493,9 @@ fn presentation_attributes(document: &Document, element: NodeId) -> Vec<Declarat
                 "stroke" => PropertyId::Stroke,
                 "fill-rule" => PropertyId::FillRule,
                 "stroke-width" => PropertyId::StrokeWidth,
+                "stroke-linecap" => PropertyId::StrokeLinecap,
+                "stroke-linejoin" => PropertyId::StrokeLinejoin,
+                "stroke-miterlimit" => PropertyId::StrokeMiterlimit,
                 "fill-opacity" => PropertyId::FillOpacity,
                 "stroke-opacity" => PropertyId::StrokeOpacity,
                 "opacity" => PropertyId::Opacity,
@@ -1223,6 +1241,18 @@ fn resolve_all(
             (PropertyId::StrokeWidth, Decision::Use(PropertyValue::StrokeWidth(value))) => {
                 style.svg.stroke_width = *value;
             }
+            (PropertyId::StrokeLinecap, Decision::Use(PropertyValue::StrokeLinecap(value))) => {
+                style.svg.stroke_linecap = *value;
+            }
+            (PropertyId::StrokeLinejoin, Decision::Use(PropertyValue::StrokeLinejoin(value))) => {
+                style.svg.stroke_linejoin = *value;
+            }
+            (
+                PropertyId::StrokeMiterlimit,
+                Decision::Use(PropertyValue::StrokeMiterlimit(value)),
+            ) => {
+                style.svg.stroke_miterlimit = *value;
+            }
             (PropertyId::FillOpacity, Decision::Use(PropertyValue::Opacity(value))) => {
                 style.svg.fill_opacity = *value;
             }
@@ -1517,6 +1547,15 @@ fn resolve_all(
                     PropertyId::Stroke => style.svg.stroke = source.svg.stroke,
                     PropertyId::FillRule => style.svg.fill_rule = source.svg.fill_rule,
                     PropertyId::StrokeWidth => style.svg.stroke_width = source.svg.stroke_width,
+                    PropertyId::StrokeLinecap => {
+                        style.svg.stroke_linecap = source.svg.stroke_linecap
+                    }
+                    PropertyId::StrokeLinejoin => {
+                        style.svg.stroke_linejoin = source.svg.stroke_linejoin
+                    }
+                    PropertyId::StrokeMiterlimit => {
+                        style.svg.stroke_miterlimit = source.svg.stroke_miterlimit
+                    }
                     PropertyId::FillOpacity => style.svg.fill_opacity = source.svg.fill_opacity,
                     PropertyId::StrokeOpacity => {
                         style.svg.stroke_opacity = source.svg.stroke_opacity

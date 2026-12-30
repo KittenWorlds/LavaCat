@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>SVG 描边样式</title>
+<style>
+  body { margin: 0; background-color: white; color: #163334; font: 16px/24px sans-serif; }
+  #switch { width: 336px; line-height: 42px; text-align: center; color: white; background-color: #115b84; }
+  svg { display: block; margin: 16px 24px; }
+  #sample.trim { stroke-miterlimit: 1; }
+  #sample.trim #top { stroke-linecap: square; }
+  p { margin: 8px 24px; }
+</style>
+<body>
+<div id="switch">切换线帽和斜接上限</div>
+<svg id="sample" width="192" height="156" stroke-miterlimit="4">
+  <rect width="192" height="156" fill="#e2eaf2"/>
+  <g fill="none" stroke="#14776b" stroke-width="16">
+    <path id="top" d="M32 20H160" stroke-linecap="butt"/>
+    <path d="M32 48H160" stroke-linecap="round"/>
+    <path d="M32 76H160" stroke-linecap="square"/>
+    <g stroke="#7b3d9c">
+      <path d="M16 140L32 112L48 140"/>
+      <path d="M80 140L96 112L112 140" stroke-linejoin="round"/>
+      <path d="M144 140L160 112L176 140" stroke-linejoin="bevel"/>
+    </g>
+  </g>
+</svg>
+<p>上方三条线的端点依次为平头、圆头和方头。下方三个紫色转角依次为尖角、圆角和斜切角。</p>
+<p>点击蓝色按钮后，第一条线变为方头，第一个尖角变为斜切角。再点一次恢复。</p>
+<script>
+  document.getElementById("switch").addEventListener("click", function () {
+    const sample = document.getElementById("sample");
+    sample.setAttribute("class", sample.getAttribute("class") === "trim" ? "" : "trim");
+  });
+</script>
+</body>
+</html>

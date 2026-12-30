@@ -284,3 +284,85 @@ fn html_view_box_reads_only_bounded_positive_dimensions() {
         Err(SvgError::Limit)
     );
 }
+
+#[test]
+fn svg_stroke_geometry_square_cap_extends_by_half_the_line_width() {
+    let img = draw(
+        "stroke-linecap='square' stroke-width='8' stroke='red'",
+        "<path d='M10 10H30'/>",
+    )
+    .unwrap();
+    assert_eq!(img.pixel(6, 6), Some(RED));
+    assert_eq!(img.pixel(5, 6), Some([0; 4]));
+}
+
+#[test]
+fn cap_and_join_pixels_inherit_and_do_not_leak_to_siblings() {
+    let body = "<g stroke='red' stroke-width='8'>
+      <path d='M10 5H30' stroke-linecap='round'/>
+      <path d='M10 15H30' stroke-linecap='inherit'/>
+    </g>";
+    let img = draw("", body).unwrap();
+    assert_eq!(img.pixel(7, 5), Some(RED));
+    assert_eq!(img.pixel(6, 1), Some([0; 4]));
+    assert_eq!(img.pixel(32, 5), Some(RED));
+    assert_eq!(img.pixel(7, 15), Some([0; 4]));
+    assert_eq!(
+        draw("stroke-linecap=' square '", body)
+            .unwrap()
+            .pixel(6, 11),
+        Some(RED)
+    );
+    let sample = |join, limit| {
+        let img = draw(
+            &format!("stroke='red' fill='none' stroke-width='12' stroke-linejoin='{join}' stroke-miterlimit='{limit}'"),
+            "<path d='M12 23L20 13L28 23' stroke-linejoin='inherit' stroke-miterlimit='inherit'/>",
+        ).unwrap();
+        (img.pixel(20, 5), img.pixel(20, 7), img.pixel(20, 12))
+    };
+    let clear = Some([0; 4]);
+    let red = Some(RED);
+    let bevel = sample("bevel", "4");
+    assert_eq!(bevel, (clear, clear, red));
+    let round = sample("round", "4");
+    assert_eq!(round.0, clear);
+    assert!(round.1.unwrap()[3] > 220);
+    assert_eq!(round.2, red);
+    let miter = sample("miter", "4");
+    assert_eq!(miter, (red, red, red));
+    for low in ["0", ".5", "1"] {
+        assert_eq!(sample("miter", low), bevel);
+    }
+    assert_eq!(sample("arcs", "4"), round);
+    assert_eq!(sample("miter-clip", "4"), miter);
+}
+
+#[test]
+fn invalid_stroke_geometry_and_oversize_miters_discard_the_whole_image() {
+    let test = |attrs| {
+        draw(
+            "",
+            &format!(
+                "<rect width='40' height='20' fill='red'/><path stroke='red' d='M4 9L8 1L12 9' {attrs}/>"
+            ),
+        )
+    };
+    for attrs in [
+        "stroke-linecap='auto'",
+        "stroke-linejoin='bevel round'",
+        "stroke-miterlimit='-1'",
+        "stroke-miterlimit='4px'",
+        "stroke-miterlimit='1e90'",
+    ] {
+        assert!(matches!(test(attrs), Err(SvgError::Invalid)), "{attrs}");
+    }
+    for attrs in [
+        "stroke-miterlimit='4097'",
+        "stroke-width='4' stroke-miterlimit='513' transform='scale(2)'",
+        "stroke-width='10' stroke-miterlimit='420' transform='scale(.1)'",
+    ] {
+        assert!(matches!(test(attrs), Err(SvgError::Limit)), "{attrs}");
+    }
+    assert!(test("stroke-miterlimit='4096'").is_ok());
+    assert!(test("stroke-linejoin='round' stroke-miterlimit='5000'").is_ok());
+}

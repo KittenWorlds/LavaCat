@@ -9,8 +9,8 @@ use roxmltree::{Document, Node, ParsingOptions};
 use vello_cpu::kurbo::{Affine, Point};
 
 use super::{
-    Color, Command, FillRule, Image, MAX_COORD, MAX_PATH_BYTES, MAX_PIXELS, MAX_SEGMENTS, Size,
-    SvgError, SvgScene, checked_point, geometry, validate_size,
+    Color, Command, FillRule, Image, LineCap, LineJoin, MAX_COORD, MAX_PATH_BYTES, MAX_PIXELS,
+    MAX_SEGMENTS, Size, StrokePaint, SvgError, SvgScene, checked_point, geometry, validate_size,
 };
 use style::Style;
 use viewport::Viewport;
@@ -243,12 +243,10 @@ impl Builder {
                 checked_point(Point::new(rect.x0, rect.y0))?;
                 checked_point(Point::new(rect.x1, rect.y1))?;
             }
-            if let Some((_, width)) = paint.stroke {
+            if let Some(ink) = paint.stroke {
                 let [a, b, c, d, _, _] = transform.as_coeffs();
                 let scale = (a.abs() + c.abs()).max(b.abs() + d.abs());
-                if scale * f64::from(width) > 1024.0 {
-                    return Err(SvgError::Limit);
-                }
+                ink.check(scale)?;
             }
             self.scene.commands.push(Command::Transform(transform));
             self.scene.push_geometry(

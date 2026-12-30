@@ -302,3 +302,25 @@ fn inline_svg_zero_or_over_budget_targets_do_not_erase_a_later_icon() {
     assert_eq!(icons.len(), 1);
     assert_eq!(icons[0].pixel(6, 4), Some([255, 0, 0, 255]));
 }
+
+#[test]
+fn svg_stroke_geometry_css_overrides_the_default_cap_in_page_pixels() {
+    let icons = render_inline(
+        "<svg width='40' height='20' stroke='red' stroke-width='8'><path d='M10 10H30' stroke-linecap='butt'/></svg>",
+        "svg { display:block } path { stroke-linecap:square }",
+    );
+    assert_eq!(icons[0].pixel(6, 6), Some([255, 0, 0, 255]));
+    assert_eq!(icons[0].pixel(5, 6), Some([0; 4]));
+}
+
+#[test]
+fn inherited_stroke_limit_rejects_only_the_oversize_inline_image() {
+    let images = render_inline(
+        "<svg width='40' height='20'><rect width='40' height='20' fill='red'/><path stroke='red' d='M0 0L5 5'/></svg>
+         <svg width='40' height='20'><line x1='10' y1='10' x2='30' y2='10' stroke='blue'/></svg>",
+        "svg { display:block; stroke-width:8; stroke-miterlimit:1024 } line { stroke-linecap:round; stroke-linejoin:round }",
+    );
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].pixel(7, 10), Some([0, 0, 255, 255]));
+    assert_eq!(images[0].pixel(6, 6), Some([0; 4]));
+}

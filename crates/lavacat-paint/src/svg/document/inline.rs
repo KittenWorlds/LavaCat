@@ -3,7 +3,7 @@
 use super::{
     Affine, Builder, Color, FillRule, Image, MAX_ATTRIBUTES, MAX_DEPTH, MAX_DOCUMENT_BYTES,
     MAX_ELEMENTS, MAX_EQUALS, MAX_LAYER_PIXELS, MAX_NODES, MAX_PATH_BYTES, MAX_PIXELS,
-    MAX_SEGMENTS, Size, SvgError, Viewport, geometry, style,
+    MAX_SEGMENTS, Size, StrokePaint, SvgError, Viewport, geometry, style,
 };
 
 /// SVG 2 §13 绘制时的使用值。颜色已含 fill-opacity 或 stroke-opacity，
@@ -12,8 +12,8 @@ use super::{
 pub struct InlinePaint {
     /// 填充颜色和内部判定规则。无填充时为 None。
     pub fill: Option<(Color, FillRule)>,
-    /// 描边颜色及当前 SVG 用户单位下的宽度。
-    pub stroke: Option<(Color, f32)>,
+    /// 实线描边的颜色、宽度和几何样式。
+    pub stroke: Option<StrokePaint>,
     /// 组或单个元素的不透明度，必须在 0 到 1 之间。
     pub opacity: f32,
 }

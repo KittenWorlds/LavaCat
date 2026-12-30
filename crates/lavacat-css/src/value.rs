@@ -106,6 +106,32 @@ pub enum SvgFillRule {
     EvenOdd,
 }
 
+/// SVG 2 §13.5.4 的端点形状。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SvgLineCap {
+    /// 端点不延伸。
+    Butt,
+    /// 端点加半圆。
+    Round,
+    /// 端点延伸半个线宽。
+    Square,
+}
+
+/// SVG 2 §13.5.5 的连接形状。保留计算值，具体绘制能力由后端决定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SvgLineJoin {
+    /// 斜接，超过限制时改为斜切。
+    Miter,
+    /// 斜接，超过限制时截断。
+    MiterClip,
+    /// 圆角。
+    Round,
+    /// 斜切。
+    Bevel,
+    /// 延续切入和切出曲率的弧形连接。
+    Arcs,
+}
+
 /// 级联引擎认识的最小属性集合。
 ///
 /// 只覆盖当前管线需要的属性；新属性随消费方（layout / text / paint）落地时加入，
@@ -124,6 +150,12 @@ pub enum PropertyId {
     FillRule,
     /// `stroke-width`。
     StrokeWidth,
+    /// `stroke-linecap`。
+    StrokeLinecap,
+    /// `stroke-linejoin`。
+    StrokeLinejoin,
+    /// `stroke-miterlimit`。
+    StrokeMiterlimit,
     /// `fill-opacity`。
     FillOpacity,
     /// `stroke-opacity`。
@@ -287,6 +319,9 @@ impl PropertyId {
             PropertyId::Stroke => "stroke",
             PropertyId::FillRule => "fill-rule",
             PropertyId::StrokeWidth => "stroke-width",
+            PropertyId::StrokeLinecap => "stroke-linecap",
+            PropertyId::StrokeLinejoin => "stroke-linejoin",
+            PropertyId::StrokeMiterlimit => "stroke-miterlimit",
             PropertyId::FillOpacity => "fill-opacity",
             PropertyId::StrokeOpacity => "stroke-opacity",
             PropertyId::Opacity => "opacity",
@@ -369,13 +404,16 @@ impl PropertyId {
     /// （CSS Syntax：声明名匹配大小写不敏感）。
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        const ALL: [PropertyId; 81] = [
+        const ALL: [PropertyId; 84] = [
             PropertyId::Display,
             PropertyId::Color,
             PropertyId::Fill,
             PropertyId::Stroke,
             PropertyId::FillRule,
             PropertyId::StrokeWidth,
+            PropertyId::StrokeLinecap,
+            PropertyId::StrokeLinejoin,
+            PropertyId::StrokeMiterlimit,
             PropertyId::FillOpacity,
             PropertyId::StrokeOpacity,
             PropertyId::Opacity,
@@ -502,6 +540,12 @@ pub enum PropertyValue {
     FillRule(SvgFillRule),
     /// SVG 的 `stroke-width`，以用户单位计。
     StrokeWidth(f32),
+    /// SVG 的 `stroke-linecap`。
+    StrokeLinecap(SvgLineCap),
+    /// SVG 的 `stroke-linejoin`。
+    StrokeLinejoin(SvgLineJoin),
+    /// SVG 的 `stroke-miterlimit`。
+    StrokeMiterlimit(f32),
     /// `opacity`、`fill-opacity` 或 `stroke-opacity`，范围为 0..=1。
     Opacity(f32),
     /// `font-size` 值。
@@ -1424,6 +1468,13 @@ fn parse_property_value(property: PropertyId, input: &mut Parser<'_>) -> Result<
         }
         PropertyId::FillRule => parse_fill_rule(input).map(PropertyValue::FillRule),
         PropertyId::StrokeWidth => parse_stroke_width(input).map(PropertyValue::StrokeWidth),
+        PropertyId::StrokeLinecap => parse_stroke_linecap(input).map(PropertyValue::StrokeLinecap),
+        PropertyId::StrokeLinejoin => {
+            parse_stroke_linejoin(input).map(PropertyValue::StrokeLinejoin)
+        }
+        PropertyId::StrokeMiterlimit => {
+            parse_stroke_miterlimit(input).map(PropertyValue::StrokeMiterlimit)
+        }
         PropertyId::Opacity | PropertyId::FillOpacity | PropertyId::StrokeOpacity => {
             parse_opacity(input).map(PropertyValue::Opacity)
         }
@@ -2954,6 +3005,41 @@ fn parse_fill_rule(input: &mut Parser<'_>) -> Result<SvgFillRule, ()> {
     } else {
         Err(())
     }
+}
+
+fn parse_stroke_linecap(input: &mut Parser<'_>) -> Result<SvgLineCap, ()> {
+    if try_parse_ident(input, "butt") {
+        Ok(SvgLineCap::Butt)
+    } else if try_parse_ident(input, "round") {
+        Ok(SvgLineCap::Round)
+    } else if try_parse_ident(input, "square") {
+        Ok(SvgLineCap::Square)
+    } else {
+        Err(())
+    }
+}
+
+fn parse_stroke_linejoin(input: &mut Parser<'_>) -> Result<SvgLineJoin, ()> {
+    if try_parse_ident(input, "miter") {
+        Ok(SvgLineJoin::Miter)
+    } else if try_parse_ident(input, "miter-clip") {
+        Ok(SvgLineJoin::MiterClip)
+    } else if try_parse_ident(input, "round") {
+        Ok(SvgLineJoin::Round)
+    } else if try_parse_ident(input, "bevel") {
+        Ok(SvgLineJoin::Bevel)
+    } else if try_parse_ident(input, "arcs") {
+        Ok(SvgLineJoin::Arcs)
+    } else {
+        Err(())
+    }
+}
+
+// SVG 2 §13.5.5 接受小于 1 的非负数，计算值保留原数。
+fn parse_stroke_miterlimit(input: &mut Parser<'_>) -> Result<f32, ()> {
+    sanitize_number(input.expect_number().map_err(|_| ())?)
+        .filter(|value| *value >= 0.0)
+        .ok_or(())
 }
 
 fn parse_stroke_width(input: &mut Parser<'_>) -> Result<f32, ()> {

@@ -2,11 +2,11 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use lavacat_css::{ComputedStyle, DisplayValue, SvgFillRule, SvgPaint};
+use lavacat_css::{ComputedStyle, DisplayValue, SvgFillRule, SvgLineCap, SvgLineJoin, SvgPaint};
 use lavacat_dom::{Document, ElementData, Namespace, NodeId, NodeKind};
 use lavacat_paint::{
     Color, Image, Size,
-    svg::{FillRule, InlineBatch, InlineNode, InlinePaint},
+    svg::{FillRule, InlineBatch, InlineNode, InlinePaint, LineCap, LineJoin, StrokePaint},
 };
 
 use crate::pipeline::{Page, to_color};
@@ -68,7 +68,22 @@ impl InlineNode for Element<'_> {
         };
         Some(InlinePaint {
             fill: resolve(svg.fill, svg.fill_opacity).map(|color| (color, rule)),
-            stroke: resolve(svg.stroke, svg.stroke_opacity).map(|color| (color, svg.stroke_width)),
+            stroke: resolve(svg.stroke, svg.stroke_opacity).map(|color| StrokePaint {
+                color,
+                width: svg.stroke_width,
+                cap: match svg.stroke_linecap {
+                    SvgLineCap::Butt => LineCap::Butt,
+                    SvgLineCap::Round => LineCap::Round,
+                    SvgLineCap::Square => LineCap::Square,
+                },
+                // SVG 2 §13.5.5。保留计算值，在后端边界近似两种候选连接方式。
+                join: match svg.stroke_linejoin {
+                    SvgLineJoin::Miter | SvgLineJoin::MiterClip => LineJoin::Miter,
+                    SvgLineJoin::Round | SvgLineJoin::Arcs => LineJoin::Round,
+                    SvgLineJoin::Bevel => LineJoin::Bevel,
+                },
+                miter_limit: svg.stroke_miterlimit,
+            }),
             opacity: style.opacity,
         })
     }

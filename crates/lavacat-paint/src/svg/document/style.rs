@@ -4,7 +4,7 @@ use roxmltree::Node;
 use svgtypes::Paint;
 use vello_cpu::kurbo::Affine;
 
-use super::{Color, FillRule, MAX_COORD, SvgError, geometry};
+use super::{Color, FillRule, LineCap, LineJoin, MAX_COORD, StrokePaint, SvgError, geometry};
 
 #[derive(Clone, Copy)]
 enum Ink {
@@ -92,6 +92,9 @@ pub(super) struct Style {
     fill_opacity: f32,
     stroke: Option<Ink>,
     stroke_width: f32,
+    cap: LineCap,
+    join: LineJoin,
+    miter_limit: f32,
     stroke_opacity: f32,
 }
 
@@ -105,6 +108,9 @@ impl Default for Style {
             fill_opacity: 1.0,
             stroke: None,
             stroke_width: 1.0,
+            cap: LineCap::Butt,
+            join: LineJoin::Miter,
+            miter_limit: 4.0,
             stroke_opacity: 1.0,
         }
     }
@@ -134,6 +140,33 @@ impl Style {
             }
             self.stroke_width = width as f32;
         }
+        self.cap = match node.attribute("stroke-linecap").map(str::trim) {
+            None | Some("inherit") => self.cap,
+            Some("butt") => LineCap::Butt,
+            Some("round") => LineCap::Round,
+            Some("square") => LineCap::Square,
+            _ => return Err(SvgError::Invalid),
+        };
+        self.join = match node.attribute("stroke-linejoin").map(str::trim) {
+            None | Some("inherit") => self.join,
+            // kurbo 暂无 miter-clip 和 arcs，使用与内联页面相同的近似。
+            Some("miter" | "miter-clip") => LineJoin::Miter,
+            Some("round" | "arcs") => LineJoin::Round,
+            Some("bevel") => LineJoin::Bevel,
+            _ => return Err(SvgError::Invalid),
+        };
+        if let Some(value) = node.attribute("stroke-miterlimit").map(str::trim)
+            && value != "inherit"
+        {
+            let limit = value
+                .parse::<svgtypes::Number>()
+                .map_err(|_| SvgError::Invalid)?
+                .0;
+            if limit < 0.0 || !(limit as f32).is_finite() {
+                return Err(SvgError::Invalid);
+            }
+            self.miter_limit = limit as f32;
+        }
         self.fill_opacity = opacity(node.attribute("fill-opacity"), self.fill_opacity)?;
         self.stroke_opacity = opacity(node.attribute("stroke-opacity"), self.stroke_opacity)?;
         Ok(self)
@@ -144,12 +177,13 @@ impl Style {
             .map(|ink| (ink.resolve(self.color, self.fill_opacity), self.fill_rule))
     }
 
-    pub fn stroke(self) -> Option<(Color, f32)> {
-        self.stroke.map(|ink| {
-            (
-                ink.resolve(self.color, self.stroke_opacity),
-                self.stroke_width,
-            )
+    pub fn stroke(self) -> Option<StrokePaint> {
+        self.stroke.map(|ink| StrokePaint {
+            color: ink.resolve(self.color, self.stroke_opacity),
+            width: self.stroke_width,
+            cap: self.cap,
+            join: self.join,
+            miter_limit: self.miter_limit,
         })
     }
 }

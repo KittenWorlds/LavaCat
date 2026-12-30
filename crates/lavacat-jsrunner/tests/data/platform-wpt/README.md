@@ -23,6 +23,18 @@ cargo test --locked -p lavacat-jsrunner --features process-tests --test platform
 六项必须全部通过，独立输出 `SVG fill-rule native 6/6`。这里不执行外部脚本，
 不验证 CSSOM 序列化、XML 页面加载或像素，不并入下方的 63 项基线。
 
+## SVG 描边样式的独立原生断言
+
+`svg_stroke_geometry_wpt` 从相同版本的九份 `svg/painting/parsing/stroke-*.svg`
+中读取原始断言。逐份校验 SHA-256，沿用上游许可证。依次核对三个属性
+`stroke-linecap`、`stroke-linejoin`、`stroke-miterlimit` 的 7 项无效声明、
+12 项有效声明与 10 项计算值。计算值在带有不同继承值的 g 元素上验证。
+缺失调用、参数形态变化、解析后回退为父值会使测试失败。
+
+单独输出 `SVG stroke geometry native 29/29`。这些测试检查解析和级联，
+不执行上游脚本、不测试 CSSOM 序列化或绘制像素。`miter-clip`、`arcs` 两项仅测合法性。
+像素覆盖范围见 [SVG-7](../../../../../tools/acceptance/pages/platform/svg-stroke.html)。
+
 ## CSS 命名空间的独立原生断言
 
 `css_namespace_wpt` 使用同一版本、同一许可证的三份上游原件。

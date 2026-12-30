@@ -471,6 +471,45 @@ def check_inline_svg(browser, window):
     print("SVG-6: inline meet/none/slice, currentColor twice, malformed image omitted", flush=True)
 
 
+def check_stroke_svg(browser, window):
+    # SVG-7. Distinguish all three caps and joins in the final composited frame.
+    address(SITE + "/platform/svg-stroke.html")
+    ready(lambda: "SVG 描边样式" in xdo("getwindowname", window), browser, "SVG-7")
+
+    def painted(trimmed):
+        pixels = subprocess.check_output(
+            ["import", "-window", window, "-crop", "192x360+24+0", "-depth", "8", "rgb:-"],
+            timeout=5,
+        )
+        stride = 192 * 3
+        if len(pixels) != stride * 360:
+            raise AssertionError("expected a 192x360 RGB crop")
+        rows = [pixels[i:i+stride] for i in range(0, len(pixels), stride)]
+        pale, green, purple = map(bytes.fromhex, ("e2eaf2", "14776b", "7b3d9c"))
+        if pale * 192 not in rows:
+            return False
+        top = rows.index(pale * 192)
+        if top + 156 > len(rows):
+            return False
+
+        def pixel(x, y):
+            return rows[top + y][3*x:3*x+3]
+
+        return (pixel(24, 12) == (green if trimmed else pale)
+                and pixel(24, 40) == pale and pixel(25, 48) == green
+                and pixel(24, 68) == green and pixel(167, 83) == green
+                and pixel(32, 100) == (pale if trimmed else purple)
+                and pixel(32, 106) == (pale if trimmed else purple)
+                and pixel(96, 100) == pale and pixel(96, 106) == purple
+                and pixel(160, 106) == pale and pixel(160, 112) == purple)
+
+    for index, state in enumerate((False, True, False)):
+        if index:
+            xdo("mousemove", "--window", window, "48", "57", "click", "1")
+        ready(lambda: painted(state), browser, f"SVG-7 trim={state}")
+    print("SVG-7: butt/round/square, miter/round/bevel, limit twice", flush=True)
+
+
 def assert_svg_inert():
     if any(n for key, n in stats().items() if key.startswith("/platform/svg-skipped-")):
         raise AssertionError("SVG integration point requested a nested resource")
@@ -557,6 +596,7 @@ def main():
         check_late_favicon(browser, window)
         check_svg_layout(browser, window)
         check_inline_svg(browser, window)
+        check_stroke_svg(browser, window)
         check(browser, window)
         # Include asynchronous favicon completion after leaving the page.
         assert_svg_inert()
