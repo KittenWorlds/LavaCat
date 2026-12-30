@@ -106,6 +106,9 @@ impl Browser {
             viewport,
         } = nav;
         let parsed = lavacat_html::parse_document(&html, lavacat_html::ParseOptions::default());
+        #[cfg(feature = "svg")]
+        let (data, svg) = resources::fetch_runner_page_data(fetcher, &base, &parsed, html);
+        #[cfg(not(feature = "svg"))]
         let data = resources::fetch_page_data(fetcher, &base, &parsed, html, &mut || {});
         let parts = resources::assemble_page_data(&parsed, &base, &data);
         let scripts = resources::collect_script_resources(&parsed);
@@ -137,10 +140,17 @@ impl Browser {
         let requests = fonts.collect(&parts.stylesheets, &base);
         fonts.register(resources::fetch_fonts(fetcher, &requests));
         let shaper = ParleyTextShaper::with_registry(fonts.registry());
+        let page = pipeline::build_page(doc, parts.stylesheets, parts.images);
+        #[cfg(feature = "svg")]
+        let page = {
+            let mut page = page;
+            page.svg_images = svg;
+            page
+        };
         Ok(Self {
             resources: None,
             media_state: Default::default(),
-            page: pipeline::build_page(doc, parts.stylesheets, parts.images),
+            page,
             data,
             base,
             script,
@@ -181,6 +191,8 @@ impl Browser {
         if self.refresh {
             let doc = self.page.document.borrow();
             let parts = resources::assemble_page_data(&doc, &self.base, &self.data);
+            #[cfg(feature = "svg")]
+            self.page.svg_images.bind(&doc, &self.base);
             effects.title = Some(pipeline::document_title(&doc).unwrap_or_default());
             if self.root.is_none() {
                 effects.favicon = resources::collect_favicon_url(&doc, &self.base);

@@ -19,8 +19,8 @@ Windows PowerShell 可用 `$env:LAVACAT_ACCEPTANCE_ORIGIN = "http://127.0.0.1:84
 发行构建忽略此设置。
 
 ```bash
-cargo build --locked -p lavacat-jsrunner --no-default-features --features quickjs --bin lavacat-jsrunner-quickjs
-cargo build --locked -p lavacat-jsrunner --no-default-features --features boa --bin lavacat-jsrunner-boa
+cargo build --locked -p lavacat-jsrunner --no-default-features --features quickjs,svg --bin lavacat-jsrunner-quickjs
+cargo build --locked -p lavacat-jsrunner --no-default-features --features boa,svg --bin lavacat-jsrunner-boa
 LAVACAT_ACCEPTANCE_ORIGIN=http://127.0.0.1:8472 cargo run --locked -p lavacat-chrome --bin lavacat
 ```
 
@@ -155,6 +155,9 @@ CSS-2 步骤在 Xvfb 的 1:1 像素环境读取窗口左上 448 × 360px。
 两行的纯色区域必须保持 CSS sRGB 值 `#115b84`、`#d5f1fc` 和 `#142b39`，
 切换根字号后，两行色块间隔从 20px 变为 24px。文字和圆角的抗锯齿边缘不参与比较。
 
+SVG-1 检查实际窗口中两种尺寸的颜色和留白，以及禁止内部引用后是否仍显示红底。
+独立页面进程的构建命令移除 `,svg` 即可验证关闭该特性后的降级。窗口宿主不解码 XML。
+
 对已解包的 Linux 发行目录追加 `--release`。此模式用 `import` 在窗口标题更新后
 等待受限提示正文实际绘制。脚本验证明确指定回环源后仍为
 零请求、内部页隔离生效，并检查 F6 两次切换时实际运行的程序分别来自同一
@@ -195,6 +198,7 @@ QuickJS 和 Boa 分别加载包含超深子树、64 KiB 属性和无效 CSS 声�
 
 | 编号 | 路径 | 判据 | 操作 |
 | --- | --- | --- | --- |
+| SVG-1 | `/platform/svg-image.html` | 40px 青橙图标和两个 120 × 80px 宽框。圆心白色，宽框左右各留 20px。最后的框没有红色或图片。首次访问时 `/stats` 的 static.svg 和 blocked.svg 各 1 次，forbidden-image.png 为 0。 |
 | CSS-1 | `/platform/rem-font.html` | 父元素 32px。根字号在 20px 和 24px 间切换时，两行字号同为 30px 或 36px，行高同为 40px 或 48px。上行计算字号随之更新 | 点击蓝色区域两次，对照上下行，再按 F6 复测 |
 | CSS-2 | `/platform/rem-box.html` | 两行外框、圆角和内部色块对齐。外框从 260 × 60px 变为 312 × 72px，两块间隔和左侧外边距均从 20px 变为 24px | 点击蓝色区域两次，观察尺寸和对齐，再按 F6 复测 |
 

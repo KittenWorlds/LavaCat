@@ -65,6 +65,9 @@ pub struct Page {
     /// 已解码图片（`<img>` 节点 → RGBA 图像），构建 Scene 时进入图片池。
     /// 按 `Arc` 共享：构建/发送/光栅全程零像素拷贝（M1）。
     pub images: HashMap<NodeId, Arc<Image>>,
+    /// 页面进程私有的 SVG 源和按目标尺寸缓存的图像。
+    #[cfg(feature = "svg")]
+    pub svg_images: crate::svg::SvgImages,
     /// Intrinsic dimensions and poster visibility. Decoded pictures stay in
     /// the browser process (HTML §§4.8.8, 4.8.11).
     #[cfg(feature = "media")]
@@ -104,6 +107,8 @@ pub fn build_page(
         stylesheets,
         inline_style_cache,
         images,
+        #[cfg(feature = "svg")]
+        svg_images: Default::default(),
         #[cfg(feature = "media")]
         video: HashMap::new(),
         scroll_offsets: HashMap::new(),
@@ -201,9 +206,12 @@ pub fn layout_page(page: &Page, shaper: &dyn TextShaper, viewport_width: f32) ->
         .iter()
         .map(|(node, image)| (*node, (image.width as f32, image.height as f32)))
         .collect();
-    #[cfg(feature = "media")]
+    #[cfg(any(feature = "media", feature = "svg"))]
     let image_sizes = {
         let mut sizes = image_sizes;
+        #[cfg(feature = "svg")]
+        page.svg_images.add_sizes(&mut sizes);
+        #[cfg(feature = "media")]
         sizes.extend(
             page.video
                 .iter()
@@ -1129,16 +1137,18 @@ fn draw_image_at(
     if crate::media::draw_video(page, node, rect, scene, pool) {
         return;
     }
-    // 未解码成功的图片没有像素（抓取失败降级）：矩形跳过，不影响其余内容
-    let Some(source) = page.images.get(&node) else {
-        return;
-    };
     let index = match pool.get(&node) {
         Some(index) => *index,
         None => {
+            let source = page.images.get(&node).cloned();
+            #[cfg(feature = "svg")]
+            let source = source.or_else(|| page.svg_images.image(node, rect.width, rect.height));
+            let Some(source) = source else {
+                return;
+            };
             let index = scene.images.len();
             // Arc 引用计数共享像素：同一节点多图与跨帧重建均零拷贝（M1）
-            scene.images.push(Arc::clone(source));
+            scene.images.push(source);
             pool.insert(node, index);
             index
         }

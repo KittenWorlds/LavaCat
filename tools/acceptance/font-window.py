@@ -278,6 +278,38 @@ def check_box_pixels(browser, window):
     print("CSS-2: presented sRGB colors and rem/px rows at 20px and 24px", flush=True)
 
 
+def check_svg_pixels(browser, window):
+    # SVG-1 measures the presented image, including the transparent gutters.
+    address(SITE + "/platform/svg-image.html")
+    ready(lambda: "SVG 图片" in xdo("getwindowname", window), browser, "SVG-1")
+
+    def painted():
+        pixels = subprocess.check_output(
+            ["import", "-window", window, "-crop", "480x360+0+0", "-depth", "8", "rgb:-"],
+            timeout=5,
+        )
+        stride = 480 * 3
+        if len(pixels) != stride * 360:
+            raise AssertionError("expected a 480x360 RGB crop")
+        left, right = bytes.fromhex("14776b"), bytes.fromhex("f9ac35")
+        pale = bytes.fromhex("e2eaf2")
+        small = left * 20 + right * 20
+        wide = pale * 20 + left * 40 + right * 40 + pale * 20
+        rows = [pixels[i:i+stride] for i in range(0, len(pixels), stride)]
+        spans = [row for row in rows if row.count(wide) == 2]
+        # A short run also occurs at the center join of each wide icon.
+        return (len(spans) >= 45 and any(row.count(small) == 3 for row in spans)
+                and any(pale * 120 in row for row in rows)
+                and bytes.fromhex("d7154c") * 20 not in pixels)
+
+    ready(painted, browser, "SVG-1 intrinsic size, meet and blocked image")
+    counts = stats()
+    for filename, expected in (("static.svg", 1), ("blocked.svg", 1), ("forbidden-image.png", 0)):
+        if counts.get("/platform/" + filename, 0) != expected:
+            raise AssertionError(f"unexpected SVG image request count for {filename}")
+    print("SVG-1: target sizes, 20px gutters, one request per URL, no nested request", flush=True)
+
+
 def check(browser, window):
     def visit(path, title, *, refresh=False):
         before = stats().get(path, 0)
@@ -341,6 +373,7 @@ def main():
         check_isolation(browser)
         check_recovery(browser, window)
         check_box_pixels(browser, window)
+        check_svg_pixels(browser, window)
         check(browser, window)
 
 

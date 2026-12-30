@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>SVG 图片与静态隔离</title>
+<style>
+  body { margin: 24px; background: #fff; color: #163334; font-size: 16px; }
+  h1 { font-size: 24px; margin: 0 0 16px; }
+  p { margin: 12px 0; }
+  img { display: block; background: #e2eaf2; }
+  .row { display: flex; gap: 16px; margin: 12px 0; }
+  .row img { margin-right: 12px; }
+</style>
+<body>
+<h1>SVG 图片与静态隔离</h1>
+<div class="row"><img src="static.svg" alt="原始图标"><img src="./static.svg" width="120" height="80" alt="宽视口"><img src="static.svg" width="120" height="80" alt="相同尺寸复用"></div>
+<p>三个图标都应左青右橙，白色圆心在中间。两个宽框的左右各留 20px 浅色边。</p>
+<img src="blocked.svg" width="120" height="40" alt="禁止内部引用">
+<p>带内部引用的图片只留下浅色底。服务器不应收到图中的额外请求。</p>
+</body>
+</html>

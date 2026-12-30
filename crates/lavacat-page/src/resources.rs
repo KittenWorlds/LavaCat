@@ -199,7 +199,7 @@ pub fn fetch_subresources_with_settle(
     document: &Document,
     on_settle: &mut dyn FnMut(),
 ) -> Subresources {
-    let (css, images, _scripts) = fetch_resolved(fetcher, base_url, document, on_settle);
+    let (css, images, _scripts) = fetch_resolved(fetcher, base_url, document, on_settle, |_, _| {});
     assemble_from_maps(document, base_url, &css, &images)
 }
 
@@ -217,13 +217,39 @@ pub fn fetch_page_data(
     html: String,
     on_settle: &mut dyn FnMut(),
 ) -> FetchedPageData {
-    let (css, images, scripts) = fetch_resolved(fetcher, base_url, document, on_settle);
+    let (css, images, scripts) = fetch_resolved(fetcher, base_url, document, on_settle, |_, _| {});
     FetchedPageData {
         html,
         css,
         images,
         scripts,
     }
+}
+
+/// 仅供页面进程使用。复用 HTML §4.8.4 图片请求，额外保留受限 SVG 源供布局后光栅化。
+/// 普通 [`fetch_page_data`]、[`fetch_document`] 和 [`fetch_favicon`] 保持位图解码边界。
+#[cfg(feature = "svg")]
+#[must_use]
+pub fn fetch_runner_page_data(
+    fetcher: &dyn NetworkFetcher,
+    base_url: &str,
+    document: &Document,
+    html: String,
+) -> (FetchedPageData, crate::svg::SvgImages) {
+    let mut svg = crate::svg::SvgImages::default();
+    let (css, images, scripts) =
+        fetch_resolved(fetcher, base_url, document, &mut || {}, |url, bytes| {
+            svg.offer(url, bytes);
+        });
+    (
+        FetchedPageData {
+            html,
+            css,
+            images,
+            scripts,
+        },
+        svg,
+    )
 }
 
 /// 主文档抓取编排的产物（K3 T5）：[`fetch_document`] 的成功输出，全部为
@@ -380,6 +406,7 @@ fn fetch_resolved(
     base_url: &str,
     document: &Document,
     on_settle: &mut dyn FnMut(),
+    mut undecoded: impl FnMut(&str, Vec<u8>),
 ) -> FetchedMaps {
     let style_resources = lavacat_html::collect_style_resources(document);
     let image_resources = lavacat_html::collect_image_resources(document);
@@ -433,13 +460,15 @@ fn fetch_resolved(
         }
     }
     let mut images: HashMap<String, Arc<Image>> = HashMap::new();
-    for (task, url) in image_tasks.iter().enumerate() {
-        let Some(bytes) = &image_bytes[task] else {
-            continue; // 抓取失败：该图所有节点都无像素（降级）
+    for (url, bytes) in image_tasks.into_iter().zip(image_bytes) {
+        let Some(bytes) = bytes else {
+            continue;
         };
-        if let Ok(image) = decode(bytes) {
-            images.insert(url.clone(), Arc::new(image));
-        } // 解码失败：同样降级
+        if let Ok(image) = decode(&bytes) {
+            images.insert(url, Arc::new(image));
+        } else {
+            undecoded(&url, bytes);
+        }
     }
     let mut scripts = HashMap::new();
     for (task, url) in script_tasks.iter().enumerate() {

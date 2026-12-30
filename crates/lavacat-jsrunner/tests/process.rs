@@ -3,6 +3,10 @@
 #[path = "process/input_recovery.rs"]
 mod input_recovery;
 
+#[cfg(feature = "svg")]
+#[path = "process/svg_images.rs"]
+mod svg_images;
+
 use lavacat_jsrunner::{Isolation, RunnerController};
 use std::time::Duration;
 fn executable() -> &'static str {

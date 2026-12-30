@@ -119,15 +119,22 @@ jobs:
       - name: Check shared frame pixels in the window renderer
         shell: bash
         run: |
-          cargo build --locked -p lavacat-jsrunner --no-default-features --features quickjs --bin lavacat-jsrunner-quickjs
-          cargo build --locked -p lavacat-jsrunner --no-default-features --features boa --bin lavacat-jsrunner-boa
+          cargo build --locked -p lavacat-jsrunner --no-default-features --features quickjs,svg --bin lavacat-jsrunner-quickjs
+          cargo build --locked -p lavacat-jsrunner --no-default-features --features boa,svg --bin lavacat-jsrunner-boa
           for engine in quickjs boa; do
-            cargo tree --locked --prefix none -p lavacat-jsrunner --no-default-features --features "$engine" -e normal > "$engine-deps.txt"
+            cargo tree --locked --prefix none -p lavacat-jsrunner --no-default-features --features "$engine,svg" -e normal > "$engine-deps.txt"
             if grep -E '^reqwest ' "$engine-deps.txt"; then
               echo "The isolated $engine service must use the browser resource broker"
               exit 1
             fi
           done
+          cargo check --locked -p lavacat-page --no-default-features --features pipeline,resources
+          cargo check --locked -p lavacat-jsrunner --no-default-features --features quickjs,boa
+          cargo tree --locked --prefix none -p lavacat-jsrunner --no-default-features --features quickjs,boa -e normal > no-svg-deps.txt
+          if grep -E '^svgtypes ' no-svg-deps.txt; then
+            echo "Disabled SVG support must not pull in svgtypes"
+            exit 1
+          fi
           export LAVACAT_TEST_RUNNER="$PWD/target/debug/lavacat-jsrunner-quickjs"
           if [ "$RUNNER_OS" = Windows ]; then
             export LAVACAT_TEST_RUNNER="$(cygpath -w "$LAVACAT_TEST_RUNNER.exe")"
@@ -144,7 +151,7 @@ jobs:
       - name: Check both engines from an unpacked native archive
         run: python tools/package.py --debug
 
-      - name: Verify Linux isolation, sRGB pixels, rem layout and font caching in the native window
+      - name: Verify Linux isolation, SVG images, sRGB pixels, rem layout and font caching in the native window
         if: runner.os == 'Linux'
         shell: bash
         timeout-minutes: 10

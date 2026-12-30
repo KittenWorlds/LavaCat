@@ -35,7 +35,7 @@ def contents(stage, flags):
     window = build("lavacat-chrome", "window", "lavacat", flags)
     files = {window.name: window}
     for engine in ("quickjs", "boa"):
-        runner = build("lavacat-jsrunner", engine, f"lavacat-jsrunner-{engine}", flags)
+        runner = build("lavacat-jsrunner", f"{engine},svg", f"lavacat-jsrunner-{engine}", flags)
         # The release profile strips during the build. Never modify the
         # binary after asking it to describe and hash its own final bytes.
         manifest = stage / (runner.name + ".runner.json")
