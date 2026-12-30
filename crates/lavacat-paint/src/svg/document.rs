@@ -13,6 +13,19 @@ use super::{
 use style::Style;
 use viewport::Viewport;
 
+/// 返回内联 SVG 的 viewBox 宽高，用于 SVG 2 §8.12 的固有比例。
+/// HTML 宿主只需传入单个属性的值，不建立第二棵 XML 树。
+///
+/// # Errors
+/// 缺少四个有限坐标或非正尺寸时返回 [`SvgError::Invalid`]，超过预算时返回 [`SvgError::Limit`]。
+pub fn view_box_dimensions(value: &str) -> Result<(f32, f32), SvgError> {
+    if value.len() > MAX_DOCUMENT_BYTES {
+        return Err(SvgError::Limit);
+    }
+    let [_, _, width, height] = viewport::view_box(value)?;
+    Ok((width as f32, height as f32))
+}
+
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const MAX_DOCUMENT_BYTES: usize = 512 * 1024;
 const MAX_EQUALS: usize = 4096;

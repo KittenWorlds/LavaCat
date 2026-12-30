@@ -210,7 +210,10 @@ pub fn layout_page(page: &Page, shaper: &dyn TextShaper, viewport_width: f32) ->
     let image_sizes = {
         let mut sizes = image_sizes;
         #[cfg(feature = "svg")]
-        page.svg_images.add_sizes(&mut sizes);
+        {
+            page.svg_images.add_sizes(&mut sizes);
+            crate::svg::add_inline_ratios(&page.document.borrow(), &mut sizes);
+        }
         #[cfg(feature = "media")]
         sizes.extend(
             page.video

@@ -23,6 +23,12 @@ members = [
 
 resolver = "2"
 
+# 页面侧 SVG 由 lavacat-page/svg 显式启用，宿主只链接已有的 HTML 布局能力。
+[workspace.dependencies]
+lavacat-layout = { path = "crates/lavacat-layout", version = "0.1.34", default-features = false, features = [
+    "block", "inline", "flex", "replaced", "taffy-map", "grid", "absolute", "scroll", "selection",
+] }
+
 [workspace.package]
 edition = "2024"
 license = "Apache-2.0"

@@ -112,7 +112,7 @@ pub use break_ops::{BreakOptions, OverflowWrap, WordBreak, break_opportunities};
 pub use cluster_map::{Span, cluster_map};
 pub use span_split::{min_content_width, split_spans};
 
-/// 行内流中的一个原子替换项（`<img>` 或 `<video>`）。
+/// 行内流中的一个原子替换项（`<img>`、`<video>` 或 `<svg>`）。
 pub(crate) struct AtomicImage {
     /// 图片来源元素。
     pub node: NodeId,
@@ -183,6 +183,10 @@ pub(crate) fn image_box_size(
     let Some(NodeKind::Element(data)) = document.node(node) else {
         return (natural_width, natural_height);
     };
+    #[cfg(feature = "svg")]
+    if crate::svg::is_root(document, node) {
+        return crate::svg::dimensions(style, crate::svg::ratio(image_sizes.get(&node)), None);
+    }
     if cfg!(feature = "replaced") && data.name == "video" {
         let dimension = |css, attr| match css {
             lavacat_css::SizeValue::Length(px) => Some(px),
@@ -242,8 +246,12 @@ fn attribute_px(data: &ElementData, name: &str) -> Option<f32> {
     }
 }
 
-/// HTML 图片和视频共用不可拆分的替换盒。
+/// HTML 图片、视频和内联 SVG 共用不可拆分的替换盒。
 pub(crate) fn is_image_node(document: &Document, node: NodeId) -> bool {
+    #[cfg(feature = "svg")]
+    if crate::svg::is_root(document, node) {
+        return true;
+    }
     matches!(
         document.node(node),
         Some(NodeKind::Element(data))
@@ -594,6 +602,11 @@ fn collect_children(collector: &mut Collector<'_>, node: NodeId, style: &Compute
                 match child_style.display {
                     // contents：盒子移除，内容提升（保留其样式供直接文本使用）
                     DisplayValue::Contents => {
+                        // CSS Display §B. SVG 替换盒不把子树提升为 HTML 行内内容。
+                        #[cfg(feature = "svg")]
+                        if crate::svg::is_root(document, child) {
+                            continue;
+                        }
                         collect_children(collector, child, child_style);
                     }
                     // 原子行内盒：独立布局，不递归进其子树

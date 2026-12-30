@@ -90,3 +90,115 @@ fn byte_limits_apply_before_parsing_and_to_repeated_sizes() {
     store.cache.borrow_mut().parsed_bytes = MAX_REPARSED_BYTES - 1;
     assert!(store.image(node, 24.0, 24.0).is_none());
 }
+
+// SVG 2 §8.12 and CSS 2 §10.3.2. Exercise the real page and taffy pipeline.
+fn svg_boxes(page: &crate::pipeline::Page, width: f32) -> Vec<(f32, f32)> {
+    use lavacat_layout::Fragment;
+    fn collect(fragment: &Fragment, doc: &Document, result: &mut Vec<(f32, f32)>) {
+        if !fragment.anonymous
+            && matches!(doc.node(fragment.node), Some(NodeKind::Element(e)) if e.name == "svg")
+        {
+            result.push((fragment.border_box.width, fragment.border_box.height));
+        }
+        for line in &fragment.lines {
+            result.extend(line.images.iter().map(|img| (img.width, img.height)));
+        }
+        for child in &fragment.children {
+            collect(child, doc, result);
+        }
+    }
+
+    let root =
+        crate::pipeline::layout_page(page, &lavacat_text::ParleyTextShaper::new(), width).unwrap();
+    let mut boxes = Vec::new();
+    collect(&root, &page.document.borrow(), &mut boxes);
+    boxes
+}
+
+fn inline_boxes(html: &str, css: &str, width: f32) -> Vec<(f32, f32)> {
+    svg_boxes(&crate::pipeline::load_page(html, css), width)
+}
+
+#[test]
+fn inline_svg_is_one_replaced_box_using_computed_geometry() {
+    let html = "<body><svg></svg><svg width='12.5' viewBox='0 0 5 4'><g><svg width='30' height='10'/></g></svg><svg height='20px' viewBox='0 0 4 1'/><svg width='40' height='10' style='height:25px'/><svg style='display:none' width='12'/>";
+    let boxes = inline_boxes(html, "body{margin:0}", 800.0);
+    assert_eq!(
+        boxes,
+        [(300.0, 150.0), (12.5, 10.0), (80.0, 20.0), (40.0, 25.0)]
+    );
+}
+
+#[test]
+fn inline_svg_only_ratio_or_percentage_tracks_definite_containing_width() {
+    let html = "<div style='width:500px'><svg viewBox='0 0 10 8'/><svg viewBox='0 0 4 1' width='50%'/></div>";
+    assert_eq!(inline_boxes(html, "", 900.0), [(500., 400.), (250., 62.5)]);
+}
+
+#[test]
+fn inline_svg_handles_zero_size_invalid_viewbox_and_css_overrides() {
+    let html = r#"<body><svg width="0" viewBox="0 0 2 1"/><svg width="20" viewBox="0 0 -2 1"/>
+        <svg width="45" height="50" id="auto" viewBox="0 0 5 2"/>
+        <svg id="hidden" width="10"><title>none</title><svg width="12"/></svg>
+        <span><svg id="wrapped"><svg width="33"/></svg></span>"#;
+    let css = "body{margin:0}#auto{width:auto}#hidden,#wrapped{display:contents}";
+    assert_eq!(
+        inline_boxes(html, css, 700.),
+        [(0., 0.), (20., 150.), (125., 50.)]
+    );
+}
+
+#[test]
+fn inline_svg_reflows_the_same_document_in_a_resized_container() {
+    let page = crate::pipeline::load_page(
+        "<div><svg viewBox='0 0 3 2'/><svg class='block' viewBox='0 0 3 2'/><svg class='block' width='50%' viewBox='0 0 3 2'/><svg class='block' height='50%' viewBox='0 0 3 2'/></div>",
+        "body{margin:0}div{width:75%;height:120px}.block{display:block}",
+    );
+    for width in [800., 400., 800.] {
+        let boxes = svg_boxes(&page, width);
+        assert_eq!(
+            boxes,
+            [
+                (width * 0.75, width * 0.5),
+                (width * 0.75, width * 0.5),
+                (width * 0.375, width * 0.25),
+                (90., 60.)
+            ]
+        );
+    }
+}
+
+#[test]
+fn inline_svg_uses_only_outer_view_boxes() {
+    let doc = lavacat_html::parse_document(
+        "<svg viewBox='0 0 4 3'><svg viewBox='0 0 3 1'/><foreignObject><div><svg viewBox='0 0 5 4'/></div></foreignObject></svg><svg viewBox='0 0 2 1'/>",
+        Default::default(),
+    );
+    let mut sizes = HashMap::new();
+    add_inline_ratios(&doc, &mut sizes);
+    assert_eq!(sizes.len(), 2);
+    assert!(sizes.values().any(|&s| s == (4., 3.)));
+    assert!(sizes.values().any(|&s| s == (2., 1.)));
+}
+
+#[test]
+fn inline_svg_auto_dimensions_are_bounded_in_both_formatting_contexts() {
+    let html = "<svg viewBox='0 0 0.00001 10000'/><svg style='display:block' viewBox='0 0 0.00001 10000'/>";
+    let boxes = inline_boxes(html, "body{margin:0}", 500.);
+    assert_eq!(boxes.len(), 2);
+    for (w, h) in boxes {
+        assert!(
+            w.is_finite() && h.is_finite() && h <= lavacat_css::MAX_CSS_LENGTH,
+            "{w} x {h}"
+        );
+    }
+}
+
+#[test]
+fn inline_svg_two_definite_axes_override_the_ratio_for_block_layout() {
+    let html = "<svg width='200' height='10' viewBox='0 0 1 2'/><svg width='50%' height='20' viewBox='0 0 1 2'/>";
+    assert_eq!(
+        inline_boxes(html, "body{margin:0}svg{display:block}", 400.),
+        [(200., 10.), (200., 20.)]
+    );
+}

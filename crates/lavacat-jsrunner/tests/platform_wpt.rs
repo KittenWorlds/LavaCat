@@ -381,3 +381,78 @@ fn platform_wpt() {
     assert_eq!(total, 63);
     assert!(passed >= 63, "minimum pinned results");
 }
+
+// CSS Sizing 3 §2.1, SVG 2 §8.12. Native layout checks against the
+// original check-layout data. No remote scripts or testharness emulation.
+#[cfg(feature = "svg")]
+#[test]
+fn svg_intrinsic_size_wpt() {
+    use lavacat_layout::Fragment;
+    use lavacat_page::pipeline::{layout_page, load_page};
+    use lavacat_text::ParleyTextShaper;
+
+    fn dimensions(fragment: &Fragment, node: NodeId) -> Option<(f32, f32)> {
+        if !fragment.anonymous && fragment.node == node {
+            // The SVG targets have no border or padding in these fixtures.
+            return Some((fragment.border_box.width, fragment.border_box.height));
+        }
+        for line in &fragment.lines {
+            if let Some(image) = line.images.iter().find(|image| image.node == node) {
+                return Some((image.width, image.height));
+            }
+        }
+        fragment
+            .children
+            .iter()
+            .find_map(|child| dimensions(child, node))
+    }
+
+    let shaper = ParleyTextShaper::new();
+    let mut assertions = 0;
+    for (name, sha256) in [
+        (
+            "svg-intrinsic-size-001.html",
+            "781448df0ad3181106ff4d323c36bdc5147ec9cb828a7e4a8331516b61c0040b",
+        ),
+        (
+            "svg-intrinsic-size-002.html",
+            "5a8e31473126191ca20e2bdde1407cd409adadf69e00ce2eb7c10bfba33e81ea",
+        ),
+    ] {
+        let source = pinned_source(&format!("css/css-sizing/{name}"), sha256);
+        let sheets = collect_style_resources(&parse_document(&source, Default::default()));
+        let [StyleResource::Inline { css }] = sheets.as_slice() else {
+            panic!("expected one inline sheet for {name}");
+        };
+        let page = load_page(&source, css);
+        let root = layout_page(&page, &shaper, 900.).unwrap();
+        let doc = page.document.borrow();
+        let mut count = 0;
+        for id in elements(&doc) {
+            let Some(NodeKind::Element(e)) = doc.node(id) else {
+                unreachable!()
+            };
+            if e.name != "svg" {
+                continue;
+            }
+            let expected = |key: &str| {
+                e.attributes
+                    .iter()
+                    .find(|a| a.name == key)
+                    .unwrap()
+                    .value
+                    .parse::<f32>()
+                    .unwrap()
+            };
+            let size = (
+                expected("data-expected-client-width"),
+                expected("data-expected-client-height"),
+            );
+            count += 1;
+            assert_eq!(dimensions(&root, id), Some(size), "{name}, target {count}");
+        }
+        assert_eq!(count, 5, "{name}");
+        assertions += count;
+    }
+    eprintln!("SVG sizing native {assertions}/10");
+}

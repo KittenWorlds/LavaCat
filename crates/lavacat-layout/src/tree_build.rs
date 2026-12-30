@@ -195,6 +195,10 @@ impl InlineRunNode<'_> {
         floats: &[crate::inline::FloatRect],
     ) -> Vec<LineFragment> {
         for item in self.items.borrow_mut().iter_mut() {
+            #[cfg(feature = "svg")]
+            if let InlineItem::Image(image) = item {
+                crate::svg::measure_image(self.ctx, image, available_width, min_content);
+            }
             if let InlineItem::Block(atomic) = item {
                 // feature `block` 关闭时无原子盒递归布局管线：保持占位片段
                 // （0×0），该裁剪配置仅供盒树构建层单独编译验证。
@@ -338,7 +342,19 @@ pub(crate) fn measure_dispatch(
     }
     match runs.get(&node) {
         Some(run) => run.measure(input),
-        None => compute_leaf_layout(input, style, |_, _| 0.0, |_, _| TaffySize::ZERO),
+        None => {
+            let output = compute_leaf_layout(input, style, |_, _| 0.0, |_, _| TaffySize::ZERO);
+            // taffy 0.14 的叶节点在 max-size 限制后仍可能由 width / ratio
+            // 再次抬高高度。此处只有 SVG 的待定轴设置了 aspect_ratio。
+            #[cfg(feature = "svg")]
+            if style.aspect_ratio.is_some() {
+                return LayoutOutput {
+                    size: output.size.map(|v| v.min(lavacat_css::MAX_CSS_LENGTH)),
+                    ..output
+                };
+            }
+            output
+        }
     }
 }
 
@@ -467,6 +483,14 @@ fn build_box<'a>(ctx: &'a Context<'a>, boxes: &mut BoxTree<'a>, node: NodeId) ->
             width: taffy::style_helpers::length(width),
             height: taffy::style_helpers::length(height),
         };
+        #[cfg(feature = "svg")]
+        if crate::svg::is_root(ctx.document, node) {
+            crate::style_map::map_svg_size(
+                &mut taffy_style,
+                &style,
+                crate::svg::ratio(ctx.image_sizes.get(&node)),
+            );
+        }
     }
     let taffy_node = if participants.is_empty() {
         boxes.tree.new_leaf(taffy_style)
@@ -527,6 +551,11 @@ fn collect_children_boxes<'a>(
                     DisplayValue::None => {}
                     // contents：盒子移除，子内容提升到当前层（穿透；收集状态保持）
                     DisplayValue::Contents => {
+                        // CSS Display §B. 外层 SVG 按 display:none 处理。
+                        #[cfg(feature = "svg")]
+                        if crate::svg::is_root(ctx.document, child) {
+                            continue;
+                        }
                         collect_children_boxes(ctx, boxes, child, child_style, kind, state);
                     }
                     // 块容器走法：行内级子元素进 run 叶（浮动的元素被 blockify，
@@ -601,7 +630,7 @@ fn flush_run<'a>(
     }
 }
 
-/// `node` 若为块级替换元素（HTML 图片或视频），返回其 definite 尺寸。
+/// `node` 若为块级替换元素，返回初始尺寸。SVG 的百分比与比例留给 taffy 求解。
 ///
 /// 尺寸解析与 `inline::image_box_size` 同源（`width`/`height` 属性 → 自然尺寸 →
 /// 默认对象尺寸 300×150），保证建树与行内 `<img>` 行为一致。

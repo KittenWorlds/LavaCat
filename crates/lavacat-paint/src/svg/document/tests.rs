@@ -271,3 +271,16 @@ fn invalid_dimensions_styles_and_transformed_strokes_fail_closed() {
         assert!(draw("", body).is_err(), "{body}");
     }
 }
+
+#[test]
+fn html_view_box_reads_only_bounded_positive_dimensions() {
+    assert_eq!(view_box_dimensions("-2,3, 10.5, 21"), Ok((10.5, 21.)));
+    for value in ["", "0 0 0 2", "0 0 1 -4", "0 0 1 2 3", "0 0 10 bad"] {
+        assert_eq!(view_box_dimensions(value), Err(SvgError::Invalid));
+    }
+    assert_eq!(view_box_dimensions("0 0 17000 2"), Err(SvgError::Limit));
+    assert_eq!(
+        view_box_dimensions(&" ".repeat(MAX_DOCUMENT_BYTES + 1)),
+        Err(SvgError::Limit)
+    );
+}

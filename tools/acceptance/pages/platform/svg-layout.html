@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>SVG 可用宽度</title>
+<style>
+  body { margin: 24px; background: white; color: #163334; font-size: 16px; }
+  #switch { width: 320px; line-height: 42px; color: white; background-color: #115b84; text-align: center; }
+  #host { width: 320px; background-color: #14776b; }
+  #host.small { width: 192px; }
+  svg { display: block; }
+  #marker { width: 320px; height: 8px; background-color: #f9ac35; }
+</style>
+<body>
+<div id="switch">切换容器宽度</div>
+<div id="host"><svg viewBox="0 0 4 1"><title>占位比例为四比一</title></svg></div>
+<div id="marker"></div>
+<p>青色背景的宽高由内部空 SVG 撑开。起初应为 320 × 80px。</p>
+<p>点击蓝色按钮后，青色背景缩为 192 × 48px，橙条上移 32px。再点一次恢复。</p>
+<script>
+  document.getElementById("switch").addEventListener("click", function () {
+    const host = document.getElementById("host");
+    host.setAttribute("class", host.getAttribute("class") === "small" ? "" : "small");
+  });
+</script>
+</body>
+</html>

@@ -1,7 +1,7 @@
 [package]
 name = "lavacat-layout"
 description = "LavaCat 自研盒级布局"
-version = "0.1.33"
+version = "0.1.34"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -11,7 +11,7 @@ rust-version.workspace = true
 # 默认开启全部已实现能力；下游 lavacat-chrome 依赖默认即可获得完整布局栈。
 # 未实现的能力（table）不在 default 中，feature 槽位已预留，待对应任务落地时
 # 补全实现并加入 default。
-default = ["block", "inline", "flex", "replaced", "taffy-map", "grid", "absolute", "scroll", "selection"]
+default = ["block", "inline", "flex", "replaced", "taffy-map", "grid", "absolute", "scroll", "selection", "svg"]
 # 块级流：几何解算由 taffy 接管（CSS 2.1 §9.2 / §10.3 / §10.5–10.7）。taffy
 # 管线是块级流的唯一实现，故隐含 inline（行内断行喂给匿名块 measure 节点）与
 # taffy-map（盒树构建 + 样式映射）。
@@ -25,6 +25,8 @@ inline = []
 flex = ["block"]
 # 替换元素：块级与行内替换盒（<img>、<video>）的自然尺寸与内在尺寸测量。
 replaced = []
+# 仅由启用 SVG 的页面接入。关闭时保持原有 HTML 图片和视频布局。
+svg = ["block", "replaced"]
 # Grid 布局：grid-* 样式映射与 Display::Grid 映射（style_map）；轨道/放置几何
 # 由 taffy 的 grid 算法解算（CSS Grid）。grid item 生成沿用盒树构建的收集走法：
 # 块级子盒成 item，行内内容经匿名块成 item（CSS Grid §3.2 匿名项）。

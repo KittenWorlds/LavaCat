@@ -200,3 +200,27 @@ fn svg_numbers_are_finite_and_invalid_declarations_preserve_earlier_values() {
         assert!(parse_inline_style(invalid).is_empty(), "{invalid}");
     }
 }
+
+#[test]
+fn svg_root_geometry_is_a_presentation_hint() {
+    use SizeValue::{Auto, Length, Percent};
+    let computed = style("<svg width='15.5' height='25%'/>", "svg", "");
+    assert_eq!(
+        (computed.width, computed.height),
+        (Length(15.5), Percent(0.25))
+    );
+    let overridden = style(
+        "<svg width='12' height='0' style='height:1in'/>",
+        "svg",
+        "* { width:auto }",
+    );
+    assert_eq!((overridden.width, overridden.height), (Auto, Length(96.)));
+    let zero = style("<svg width='0' height='5.5px'/>", "svg", "svg {height:42}");
+    assert_eq!((zero.width, zero.height), (Length(0.), Length(5.5)));
+    for invalid in ["-5", "-1px", "10 20", "1e99", "30!important", "10tail"] {
+        let html = format!("<svg width='{invalid}'/>");
+        assert_eq!(style(&html, "svg", "").width, Auto, "{invalid}");
+    }
+    assert_eq!(style("<body width='12'>", "body", "").width, Auto);
+    assert_eq!(style("<svg><g width='25'/></svg>", "g", "").width, Auto);
+}

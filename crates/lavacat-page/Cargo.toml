@@ -1,6 +1,6 @@
 [package]
 name = "lavacat-page"
-version = "0.1.14"
+version = "0.1.15"
 description = "Runner-local resource loading, layout, script and display list production"
 edition.workspace = true
 license.workspace = true
@@ -9,7 +9,7 @@ rust-version.workspace = true
 
 [features]
 default = ["pipeline", "resources", "script", "media", "selection", "svg"]
-svg = ["pipeline", "resources", "lavacat-paint/svg"]
+svg = ["pipeline", "resources", "lavacat-paint/svg", "lavacat-layout/svg"]
 selection = ["dep:lavacat-layout"]
 pipeline = ["dep:lavacat-css","dep:lavacat-dom","dep:lavacat-html","dep:lavacat-layout","dep:lavacat-text","dep:lavacat-paint"]
 resources = ["dep:lavacat-css","dep:lavacat-dom","dep:lavacat-html","dep:lavacat-network","dep:lavacat-text","dep:lavacat-paint"]
@@ -23,7 +23,7 @@ serde = { version = "1", features = ["derive"], optional = true }
 lavacat-css = { path = "../lavacat-css", version = "0.1.20", optional = true }
 lavacat-dom = { path = "../lavacat-dom", version = "0.1.7", optional = true }
 lavacat-html = { path = "../lavacat-html", version = "0.1.7", optional = true }
-lavacat-layout = { path = "../lavacat-layout", version = "0.1.31", optional = true }
+lavacat-layout = { workspace = true, optional = true }
 lavacat-text = { path = "../lavacat-text", version = "0.1.11", optional = true }
 lavacat-paint = { path = "../lavacat-paint", version = "0.1.14", default-features = false, features = ["cpu"], optional = true }
 lavacat-network = { path = "../lavacat-network", version = "0.1.10", default-features = false, features = ["request", "resolve", "decode"], optional = true }

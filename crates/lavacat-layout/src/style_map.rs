@@ -56,6 +56,35 @@ use taffy::{
     MinTrackSizingFunction,
 };
 
+/// SVG 2 §8.12。保留依赖包含块的百分比尺寸，另一维由固有比例补齐。
+#[cfg(feature = "svg")]
+pub(crate) fn map_svg_size(result: &mut Style, style: &ComputedStyle, ratio: Option<f32>) {
+    let width = matches!(style.width, SizeValue::Percent(_));
+    let height = matches!(style.height, SizeValue::Percent(_));
+    if width {
+        result.size.width = map_dimension(style.width);
+    }
+    if height {
+        result.size.height = map_dimension(style.height);
+    }
+    if let Some(ratio) = ratio {
+        let auto_width = style.width == SizeValue::Auto;
+        let auto_height = style.height == SizeValue::Auto;
+        if auto_width && auto_height {
+            result.size.width = sh::percent(1.);
+            result.size.height = sh::auto();
+        } else if width && auto_height {
+            result.size.height = sh::auto();
+        } else if height && auto_width {
+            result.size.width = sh::auto();
+        } else {
+            // 明确指定的两边或已折算出的长度不受 viewBox 比例约束。
+            return;
+        }
+        result.aspect_ratio = Some(ratio);
+    }
+}
+
 /// 把 computed style 映射为 taffy 的盒级几何样式。
 ///
 /// 对未覆盖属性一律走 taffy initial（见模块文档）。

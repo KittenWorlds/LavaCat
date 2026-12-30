@@ -1,10 +1,39 @@
 //! HTML §4.8.4 图片在页面进程中的受限 SVG 分支。
-//! 只处理浏览器代理交付的图像字节。缓存与预算随导航销毁，不进入共享帧。
+//! 图像字节仅由浏览器代理交付。内联 SVG 从已解析的 HTML DOM 读取。缓存与预算随导航销毁，不进入共享帧。
 
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 use lavacat_dom::{Document, NodeId, NodeKind};
 use lavacat_paint::{Image, Size, svg::SvgDocument};
+
+// SVG 2 §8.12：viewBox 仅提供固有比例。具体宽高由布局按包含块求值。
+pub(crate) fn add_inline_ratios(document: &Document, sizes: &mut HashMap<NodeId, (f32, f32)>) {
+    use lavacat_dom::Namespace;
+    // 只为外层替换盒提供比例。嵌套 SVG 和 HTML 集成点不另建布局项。
+    let mut skip_below = u32::MAX;
+    for node in document.descendants(document.root()) {
+        if document.depth(node) > skip_below {
+            continue;
+        }
+        skip_below = u32::MAX;
+        let Some(NodeKind::Element(element)) = document.node(node) else {
+            continue;
+        };
+        if element.namespace != Namespace::Svg {
+            continue;
+        }
+        skip_below = document.depth(node);
+        if element.name == "svg"
+            && let Some(attr) = element
+                .attributes
+                .iter()
+                .find(|a| a.namespace == Namespace::None && a.name == "viewBox")
+            && let Ok(size) = lavacat_paint::svg::view_box_dimensions(&attr.value)
+        {
+            sizes.insert(node, size);
+        }
+    }
+}
 
 // 所有限额按文档计数。失败的解析和光栅化也消耗预算。
 const MAX_DOCUMENTS: usize = 32;

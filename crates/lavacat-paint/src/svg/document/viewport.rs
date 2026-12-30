@@ -28,7 +28,7 @@ fn dimension(value: Option<&str>) -> Result<Option<f64>, SvgError> {
     }
 }
 
-fn view_box(text: &str) -> Result<[f64; 4], SvgError> {
+pub(super) fn view_box(text: &str) -> Result<[f64; 4], SvgError> {
     let mut numbers = NumberListParser::from(text);
     let mut values = [0.0; 4];
     for value in &mut values {

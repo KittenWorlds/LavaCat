@@ -402,6 +402,35 @@ def check_late_favicon(browser, window):
     print("SVG-4: stale reply dropped, old=2, new=1, both 16px icons verified", flush=True)
 
 
+def check_svg_layout(browser, window):
+    # SVG-5. Measure the container and the next sibling on the presented
+    # frame. The empty SVG has only a viewBox, and no specified CSS size.
+    address(SITE + "/platform/svg-layout.html")
+    ready(lambda: "SVG 可用宽度" in xdo("getwindowname", window), browser, "SVG-5")
+
+    def painted(width):
+        pixels = subprocess.check_output(
+            ["import", "-window", window, "-crop", "400x280+0+0", "-depth", "8", "rgb:-"],
+            timeout=5,
+        )
+        stride = 400 * 3
+        if len(pixels) != stride * 280:
+            raise AssertionError("expected a 400x280 RGB crop")
+        rows = [pixels[i:i+stride] for i in range(0, len(pixels), stride)]
+        band = bytes.fromhex("14776b") * width + bytes.fromhex("ffffff")
+        marker = bytes.fromhex("f9ac35") * 320
+        green = [y for y, row in enumerate(rows) if row.startswith(band, 24 * 3)]
+        orange = [y for y, row in enumerate(rows) if row.startswith(marker, 24 * 3)]
+        return (len(orange) == 8 and
+                green == list(range(orange[0] - width // 4, orange[0])))
+
+    for index, width in enumerate((320, 192, 320)):
+        if index:
+            xdo("mousemove", "--window", window, "48", "76", "click", "1")
+        ready(lambda: painted(width), browser, f"SVG-5 width {width}")
+    print("SVG-5: viewBox only, 320x80 -> 192x48 -> 320x80, sibling followed", flush=True)
+
+
 def assert_svg_inert():
     if any(n for key, n in stats().items() if key.startswith("/platform/svg-skipped-")):
         raise AssertionError("SVG integration point requested a nested resource")
@@ -486,6 +515,7 @@ def main():
         check_svg_favicon(browser, window)
         check_svg_inert(browser, window)
         check_late_favicon(browser, window)
+        check_svg_layout(browser, window)
         check(browser, window)
         # Include asynchronous favicon completion after leaving the page.
         assert_svg_inert()

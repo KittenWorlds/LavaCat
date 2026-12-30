@@ -33,6 +33,18 @@ cargo test --locked -p lavacat-jsrunner --features process-tests --test platform
 该组只检查计算值，不加载外部资源、运行 XML 导航或比较截图。
 独立输出 `CSS namespace native 5/5`，不并入其他基线。
 
+## SVG 固有尺寸的独立原生断言
+
+`svg_intrinsic_size_wpt` 使用相同版本和许可证的两份 CSS Sizing 原文件
+`css/css-sizing/svg-intrinsic-size-001.html` 与 `svg-intrinsic-size-002.html`。
+逐份校验 SHA-256，提取原内联样式表并通过生产页面布局入口处理整个 HTML。
+第一份检查弹性项，第二份检查块容器内的行内替换盒。每份含五个不带边框和内边距的 SVG，
+逐个按节点身份对照 `data-expected-client-width` 和 `data-expected-client-height`。
+仅给出 viewBox 的目标必须使用 600px 容器宽度。
+
+启用 `svg` 时独立输出 `SVG sizing native 10/10`。本组不执行上游脚本，不检查 JS 的
+clientWidth、clientHeight 绑定，不合并到 DOM、CSS 或其他 SVG 计数。
+
 ## DOM 与 CSS 基线
 
 [集成测试](../../platform_wpt.rs) 在 Linux 上强制核验页面进程的操作系统隔离。

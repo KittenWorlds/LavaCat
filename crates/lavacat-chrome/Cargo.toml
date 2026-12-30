@@ -66,7 +66,7 @@ lavacat-text = { path = "../lavacat-text", version = "0.1.0" }
 lavacat-paint = { path = "../lavacat-paint", version = "0.1.0" }
 lavacat-dom = { path = "../lavacat-dom", version = "0.1.0" }
 lavacat-network = { path = "../lavacat-network", version = "0.1.0" }
-lavacat-layout = { path = "../lavacat-layout", version = "0.1.0" }
+lavacat-layout = { workspace = true }
 lavacat-css = { path = "../lavacat-css", version = "0.1.0" }
 lavacat-html = { path = "../lavacat-html", version = "0.1.0" }
 # 仅测试用：构造 PNG 字节喂给资源编排测试（与 lavacat-paint 同一依赖）

@@ -27,7 +27,8 @@
 //! **Feature**：按布局能力一一对应——`block`（块级流，隐含 `inline` 与
 //! `taffy-map`：taffy 管线是块级流的唯一实现）、`inline`（行内断行）、
 //! `flex`（flex 容器 blockify 与 taffy Display::Flex 映射，含 wrap/shrink/对齐）、
-//! `replaced`（图片和视频替换盒）、`taffy-map`（`ComputedStyle → taffy::Style` 映射层
+//! `replaced`（图片和视频替换盒）、`svg`（内联矢量图的替换盒与比例）、
+//! `taffy-map`（`ComputedStyle → taffy::Style` 映射层
 //! 与盒树构建）、`grid`（grid-* 样式映射与 Display::Grid）、`absolute`（position
 //! 与 inset 映射）、`selection`（文本命中、选区矩形与复制文本重建）。`table`
 //! 为预留槽位，当前未实现故不在 default。`taffy`
@@ -55,6 +56,8 @@ mod scroll;
 mod selection;
 #[cfg(feature = "taffy-map")]
 mod style_map;
+#[cfg(feature = "svg")]
+mod svg;
 #[cfg(feature = "taffy-map")]
 mod tree_build;
 
@@ -164,6 +167,7 @@ pub(crate) struct Context<'a> {
 /// `compute_document_styles`）；缺失样式的元素按 initial 值处理。
 /// `image_sizes` 提供图片或视频的自然尺寸（节点 → 经 SAR 校正的宽高）；
 /// 未收录的图片按 CSS Images §5.1 默认对象尺寸 300×150 处理。
+/// 开启 `svg` 时，SVG 元素的条目仅提供有效 viewBox 的宽高比例。
 /// `viewport_width` 是根包含块的内容宽（CSS px）。
 ///
 /// 返回 `None` 表示文档没有元素节点。

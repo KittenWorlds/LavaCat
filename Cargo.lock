@@ -2292,7 +2292,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-css"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "cssparser",
  "lavacat-dom",
@@ -2361,7 +2361,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-layout"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "harfrust",
  "lavacat-css",
@@ -2403,7 +2403,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-page"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "image",
  "lavacat-css",
@@ -2419,7 +2419,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-paint"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "image",
  "lavacat-text",

@@ -481,9 +481,24 @@ fn presentation_attributes(document: &Document, element: NodeId) -> Vec<Declarat
                 "fill-opacity" => PropertyId::FillOpacity,
                 "stroke-opacity" => PropertyId::StrokeOpacity,
                 "opacity" => PropertyId::Opacity,
+                "width" if data.name == "svg" => PropertyId::Width,
+                "height" if data.name == "svg" => PropertyId::Height,
                 _ => return None,
             };
             let mut input = cssparser::Parser::new(&attr.value);
+            // SVG 2 §7.6 的无单位几何属性按用户单位（CSS px）处理。
+            // 不改变普通样式声明与 HTML 元素的单位规则。
+            if matches!(property, PropertyId::Width | PropertyId::Height)
+                && let Ok(number) = input.try_parse(cssparser::Parser::expect_number)
+            {
+                input.expect_exhausted().ok()?;
+                let length = crate::value::sanitize_number(number).filter(|n| *n >= 0.)?;
+                return Some(Declaration {
+                    property,
+                    value: DeclaredValue::Typed(PropertyValue::Size(SizeValue::Length(length))),
+                    important: false,
+                });
+            }
             let (value, false) = parse_declared_value(property, &mut input).ok()? else {
                 return None;
             };

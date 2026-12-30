@@ -6,7 +6,7 @@
 mod document;
 mod geometry;
 
-pub use document::SvgDocument;
+pub use document::{SvgDocument, view_box_dimensions};
 
 use std::sync::Arc;
 

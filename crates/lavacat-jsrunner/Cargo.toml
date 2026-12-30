@@ -38,7 +38,7 @@ lavacat-html = { path = "../lavacat-html", version = "0.1.6", optional = true }
 lavacat-dom = { path = "../lavacat-dom", version = "0.1.10" }
 lavacat-network = { path = "../lavacat-network", version = "0.1.11", default-features = false, features = ["request", "resolve"], optional = true }
 lavacat-css = { path = "../lavacat-css", version = "0.1.19", optional = true }
-lavacat-layout = { path = "../lavacat-layout", version = "0.1.30", optional = true }
+lavacat-layout = { workspace = true, optional = true }
 lavacat-text = { path = "../lavacat-text", version = "0.1.13" }
 
 [[bin]]
