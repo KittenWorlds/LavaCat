@@ -354,6 +354,23 @@ def check_svg_favicon(browser, window):
     print("SVG-2: 16px address bar icon, stale icon cleared, positive cache hit", flush=True)
 
 
+def assert_svg_inert():
+    if any(n for key, n in stats().items() if key.startswith("/platform/svg-skipped-")):
+        raise AssertionError("SVG integration point requested a nested resource")
+
+
+def check_svg_inert(browser, window):
+    # SVG-3. Only the two ordinary sibling scripts can produce this title.
+    path = "/platform/svg-inert.html"
+    before = stats().get(path, 0)
+    address(SITE + path)
+    ready(lambda: stats().get(path, 0) == before + 1 and
+          "SVG 静态子树通过" in xdo("getwindowname", window),
+          browser, "SVG-3 HTML siblings around static SVG")
+    assert_svg_inert()
+    print("SVG-3: outer HTML scripts ran, no nested resource request", flush=True)
+
+
 def check(browser, window):
     def visit(path, title, *, refresh=False):
         before = stats().get(path, 0)
@@ -419,7 +436,10 @@ def main():
         check_box_pixels(browser, window)
         check_svg_pixels(browser, window)
         check_svg_favicon(browser, window)
+        check_svg_inert(browser, window)
         check(browser, window)
+        # Include asynchronous favicon completion after leaving the page.
+        assert_svg_inert()
 
 
 if __name__ == "__main__":

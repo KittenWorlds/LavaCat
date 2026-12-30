@@ -2311,7 +2311,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-html"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "html5ever",
  "lavacat-dom",
@@ -2403,7 +2403,7 @@ dependencies = [
 
 [[package]]
 name = "lavacat-page"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "image",
  "lavacat-css",

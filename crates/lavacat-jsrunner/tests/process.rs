@@ -3,6 +3,9 @@
 #[path = "process/input_recovery.rs"]
 mod input_recovery;
 
+#[path = "process/svg_inert.rs"]
+mod svg_inert;
+
 #[cfg(feature = "svg")]
 #[path = "process/svg_images.rs"]
 mod svg_images;

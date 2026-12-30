@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title id="state">SVG 静态子树待检查</title>
+<style>body { font: 18px sans-serif; margin: 32px; line-height: 1.6 }</style>
+<body>
+<h1>SVG 静态子树</h1>
+<p id="marker">等待页面脚本。</p>
+<p>通过时窗口标题为“SVG 静态子树通过”，下一行显示 HTML 兄弟脚本的结果。
+在 /stats 检查，所有 /platform/svg-skipped- 开头的路径请求数均为零。</p>
+<p id="result">尚未完成。</p>
+<script>document.getElementById("marker").textContent = "outside";</script>
+<svg width="24" height="24" viewBox="0 0 24 24" onload="document.getElementById('marker').textContent='event'">
+  <title>图形说明</title>
+  <desc>静态模式不处理活动内容</desc>
+  <script>document.getElementById("marker").textContent = "svg";</script>
+  <image href="/platform/svg-skipped-image.png"/>
+  <foreignObject width="24" height="24">
+    <div>
+      <script>document.getElementById("marker").textContent = "nested";</script>
+      <script src="/platform/svg-skipped-code.js"></script>
+      <link rel="stylesheet" href="/platform/svg-skipped-style.css">
+      <link rel="icon" href="/platform/svg-skipped-icon.png">
+      <img src="/platform/svg-skipped-embedded.png" alt="">
+      <video src="/platform/svg-skipped-video.mp4" poster="/platform/svg-skipped-poster.png"></video>
+      <audio src="/platform/svg-skipped-sound.ogg"></audio>
+    </div>
+  </foreignObject>
+</svg>
+<script>
+  if (document.getElementById("marker").textContent === "outside") {
+    document.getElementById("state").textContent = "SVG 静态子树通过";
+    document.getElementById("result").textContent = "outer-" + "script-ok";
+  }
+</script>
+</body>
+</html>

@@ -200,6 +200,7 @@ QuickJS 和 Boa 分别加载包含超深子树、64 KiB 属性和无效 CSS 声�
 | 编号 | 路径 | 判据 | 操作 |
 | --- | --- | --- | --- |
 | SVG-1 | `/platform/svg-image.html` | 40px 青橙图标和两个 120 × 80px 宽框。圆心白色，宽框左右各留 20px。最后的框没有红色或图片。首次访问时 `/stats` 的 static.svg 和 blocked.svg 各 1 次，forbidden-image.png 为 0。 |
+| SVG-3 | `/platform/svg-inert.html` | 标题为“SVG 静态子树通过”，正文出现 `outer-script-ok`。SVG 内的脚本、图标、媒体与图片不生效。`/stats` 中 `/platform/svg-skipped-` 开头路径请求数均为零。 |
 | SVG-2 | `/platform/svg-favicon.html` → `/platform/svg-favicon-blocked.html` → 原页 | 首次与返回时地址栏显示 16px 青橙图标。中间页清空旧图标且无红底。静态图标只请求一次，forbidden-image.png 请求为 0。 |
 | CSS-1 | `/platform/rem-font.html` | 父元素 32px。根字号在 20px 和 24px 间切换时，两行字号同为 30px 或 36px，行高同为 40px 或 48px。上行计算字号随之更新 | 点击蓝色区域两次，对照上下行，再按 F6 复测 |
 | CSS-2 | `/platform/rem-box.html` | 两行外框、圆角和内部色块对齐。外框从 260 × 60px 变为 312 × 72px，两块间隔和左侧外边距均从 20px 变为 24px | 点击蓝色区域两次，观察尺寸和对齐，再按 F6 复测 |

@@ -377,7 +377,7 @@ pub struct ImageResource {
 /// 只收集不抓取、不解码：URL 解析与字节获取由上层（network / chrome 层）
 /// 负责。规则：
 ///
-/// - 只认 HTML 命名空间。空值和媒体元素内的后备内容不参与抓取。
+/// - 只认 HTML 命名空间。SVG 子树、空值和媒体元素内的后备内容不参与抓取。
 /// - `srcset` / `<picture>` / `<source>` 暂不建模，只看 `src`（偏差）。
 #[cfg(feature = "resources")]
 #[must_use]
@@ -394,6 +394,10 @@ fn collect_images_from(document: &Document, node: NodeId, resources: &mut Vec<Im
         let Some(NodeKind::Element(data)) = document.node(child) else {
             continue;
         };
+        // SVG 2 #secure-static-mode 静态子集，连同 HTML 集成点跳过整棵 SVG 子树。
+        if data.namespace == Namespace::Svg {
+            continue;
+        }
         let attr = match (&data.namespace, data.name.as_str()) {
             (Namespace::Html, "img") => Some("src"),
             (Namespace::Html, "video") => Some("poster"),

@@ -1070,32 +1070,33 @@ fn hit_fragment(
     })
 }
 
-/// `node` 向上找最近的 `<a href>` 祖先（含自身），返回 href 原文。
+/// `node` 向上找静态 SVG 子树外最近的 HTML 链接（含自身），返回 href 原文。
 ///
 /// 返回的是文档里的原始属性值；相对地址由调用方以文档 URL 为 base
 /// 归一（`lavacat_network::resolve`）。无 `<a>` 祖先或 href 为空返回 `None`。
 pub fn link_target(page: &Page, node: NodeId) -> Option<String> {
     use lavacat_dom::{Namespace, NodeKind};
+    let document = page.document.borrow();
     let mut current = Some(node);
+    let mut link = None;
     while let Some(id) = current {
-        if let Some(NodeKind::Element(data)) = page.document.borrow().node(id)
-            && data.namespace == Namespace::Html
-            && data.name == "a"
-        {
-            let href = data
-                .attributes
-                .iter()
-                .find(|attr| attr.name == "href")
-                .map(|attr| attr.value.trim().to_owned())
-                .unwrap_or_default();
-            if href.is_empty() {
-                return None;
+        if let Some(NodeKind::Element(data)) = document.node(id) {
+            if data.namespace == Namespace::Svg {
+                // 静态子树中的 HTML 链接无效。继续向上找包裹图标的普通链接。
+                link = None;
+            } else if link.is_none() && data.namespace == Namespace::Html && data.name == "a" {
+                link = Some(data);
             }
-            return Some(href);
         }
-        current = page.document.borrow().parent(id);
+        current = document.parent(id);
     }
-    None
+    let href = link?
+        .attributes
+        .iter()
+        .find(|attr| attr.namespace == Namespace::None && attr.name == "href")?
+        .value
+        .trim();
+    (!href.is_empty()).then(|| href.to_owned())
 }
 
 /// 提取文档 `<title>` 的文本（HTML 命名空间的 title 元素，首个非空者）。
@@ -1104,8 +1105,12 @@ pub fn link_target(page: &Page, node: NodeId) -> Option<String> {
 pub fn document_title(document: &Document) -> Option<String> {
     use lavacat_dom::{Namespace, NodeKind};
     fn walk(document: &Document, node: NodeId) -> Option<String> {
-        // Document/文本等非元素节点没有 title，但子树仍需下钻
-        if let Some(NodeKind::Element(data)) = document.node(node)
+        // SVG 的描述性标题和其中的 HTML 集成点均不提供窗口标题。
+        let element = document.node(node);
+        if matches!(element, Some(NodeKind::Element(data)) if data.namespace == Namespace::Svg) {
+            return None;
+        }
+        if let Some(NodeKind::Element(data)) = element
             && data.namespace == Namespace::Html
             && data.name == "title"
         {
@@ -1449,6 +1454,26 @@ mod tests {
         );
         assert_eq!(page.styles[&div].width, SizeValue::Length(400.0), "50vw");
         assert_eq!(page.styles[&div].height, SizeValue::Length(60.0), "10vh");
+    }
+
+    #[test]
+    fn svg_hit_only_follows_links_outside_the_static_subtree() {
+        let page = load_page(
+            "<a href='/icon'><svg><circle id='shape'/></svg></a>
+         <svg><foreignObject><a href='/nested' id='inner'>hidden link</a></foreignObject></svg>
+         <a href='/normal' id='sibling'>visible link</a>",
+            "",
+        );
+        let href = |id: &str| {
+            let doc = page.document.borrow();
+            let target = doc.descendants(doc.root()).find(|&node| {
+            matches!(doc.node(node), Some(NodeKind::Element(e)) if e.attributes.iter().any(|a| a.name == "id" && a.value == id))
+        }).unwrap();
+            link_target(&page, target)
+        };
+        assert_eq!(href("shape").as_deref(), Some("/icon"));
+        assert_eq!(href("sibling").as_deref(), Some("/normal"));
+        assert_eq!(href("inner"), None);
     }
 
     #[test]

@@ -107,6 +107,11 @@ fn collect_scripts_from(document: &Document, node: NodeId, resources: &mut Vec<S
         let Some(NodeKind::Element(data)) = document.node(child) else {
             continue;
         };
+        // 静态 SVG 下的 foreignObject、title、desc 可以包含 HTML 节点。
+        // 在发现阶段跳过子树，使外部抓取与脚本安装共用同一边界。
+        if data.namespace == Namespace::Svg {
+            continue;
+        }
         if data.namespace != Namespace::Html || data.name != "script" {
             collect_scripts_from(document, child, resources);
             continue;
@@ -740,7 +745,11 @@ pub fn collect_favicon_url(document: &Document, base_url: &str) -> Option<String
 /// 同型）。
 fn find_favicon_href(document: &Document, node: NodeId) -> Option<String> {
     use lavacat_dom::{Namespace, NodeKind};
-    if let Some(NodeKind::Element(data)) = document.node(node)
+    let element = document.node(node);
+    if matches!(element, Some(NodeKind::Element(data)) if data.namespace == Namespace::Svg) {
+        return None;
+    }
+    if let Some(NodeKind::Element(data)) = element
         && data.namespace == Namespace::Html
         && data.name == "link"
         && rel_contains_icon(&data.attributes)

@@ -47,6 +47,10 @@ fn collect(doc: &Document, parent: NodeId, out: &mut Vec<MediaResource>) {
         let Some(NodeKind::Element(data)) = doc.node(node) else {
             continue;
         };
+        // 静态 SVG 内的 HTML 集成点不产生媒体描述符。
+        if data.namespace == Namespace::Svg {
+            continue;
+        }
         if data.namespace != Namespace::Html || !matches!(data.name.as_str(), "video" | "audio") {
             collect(doc, node, out);
             continue;
