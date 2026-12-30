@@ -45,6 +45,7 @@ pub(crate) enum Request {
     Resume,
     Heartbeat,
     Shutdown,
+    RenderSvgIcon(IpcSharedMemory),
 }
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Response {
@@ -61,7 +62,12 @@ pub(crate) enum Response {
     Saved(PageBackup),
     Checkpoint(IpcSharedMemory),
     Error(String),
+    SvgIcon(Option<Box<IconPixels>>),
 }
+
+// A fixed-size payload, with no peer-controlled dimensions, length or resource IDs.
+pub(crate) const ICON_SIDE: usize = 16;
+pub(crate) type IconPixels = [[[u8; 4]; ICON_SIDE]; ICON_SIDE];
 
 // Returning credits in the next command keeps final-reader Drop nonblocking.
 // Both slot and sequence must match before a slot can be reused.

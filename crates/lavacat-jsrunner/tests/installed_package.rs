@@ -33,6 +33,13 @@ fn installed_window_has_both_working_page_engines() {
                 .executable()
                 .ends_with(format!("lavacat-jsrunner-{suffix}{EXE_SUFFIX}"))
         );
+        let icon = package.decode_svg_icon(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><rect width="4" height="4" fill="red"/></svg>"#,
+            Duration::from_secs(15),
+            policy,
+        ).expect("one-shot icon service").expect("packaged SVG support");
+        assert_eq!((icon.width, icon.height, icon.data.len()), (16, 16, 1024));
+        assert_eq!(icon.pixel(8, 8), Some([255, 0, 0, 255]));
         let mut runner = package
             .start_with_isolation(Duration::from_secs(15), policy)
             .expect("verify the executable and its hello");

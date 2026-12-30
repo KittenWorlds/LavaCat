@@ -4,6 +4,7 @@ use crate::{ABI_VERSION, MAX_SNAPSHOT_BYTES, RunnerError, error};
 use ipc_channel::ipc::IpcOneShotServer;
 use lavacat_css::{MediaViewport, Stylesheet};
 mod browser;
+mod icon;
 mod ir;
 use browser::Browser;
 use ir::{export, import};
@@ -92,6 +93,20 @@ fn run(
                 .collect(),
         })
         .map_err(error)?;
+    // The first message selects the one-shot decoder or the ordinary page
+    // protocol. Do not create a realm, shaper or page for the decoder.
+    let Ok(first) = bootstrap.commands.recv() else {
+        return Ok(());
+    };
+    if let Request::RenderSvgIcon(bytes) = first.request {
+        if !first.released.is_empty() {
+            return Err(error("unexpected frame credits on icon request"));
+        }
+        return bootstrap
+            .replies
+            .send(Response::SvgIcon(icon::rasterize(&bytes)))
+            .map_err(error);
+    }
     let mut state = State {
         factory,
         page: None,
@@ -104,7 +119,9 @@ fn run(
         publisher: Default::default(),
         shaper: lavacat_text::ParleyTextShaper::new(),
     };
-    while let Ok(envelope) = bootstrap.commands.recv() {
+    for envelope in
+        std::iter::once(first).chain(std::iter::from_fn(|| bootstrap.commands.recv().ok()))
+    {
         state.publisher.release(envelope.released)?;
         let request = envelope.request;
         if matches!(request, Request::Shutdown) {
@@ -346,6 +363,7 @@ impl State {
                 Ok(Response::Ack)
             }
             Request::Heartbeat => Ok(Response::Ack),
+            Request::RenderSvgIcon(_) => Err(error("icon decoding requires a fresh process")),
             Request::Shutdown => unreachable!(),
         }
     }
@@ -468,6 +486,41 @@ mod tests {
         let restored = import(&snapshot).unwrap();
         assert_eq!(export(&restored, snapshot.css.clone()).unwrap(), snapshot);
     }
+    #[test]
+    fn icon_requests_cannot_reuse_page_state_or_release_a_frame() {
+        use crate::protocol::Envelope;
+        use ipc_channel::ipc::{IpcSharedMemory, channel};
+        let icon = || Request::RenderSvgIcon(IpcSharedMemory::from_bytes(b"<svg/>"));
+        let mut page = state();
+        page.handle(Request::Create {
+            html: "<p>original</p>".into(),
+            css: String::new(),
+        })
+        .unwrap();
+        assert!(page.handle(icon()).is_err());
+        assert!(matches!(page.handle(Request::Heartbeat), Ok(Response::Ack)));
+
+        let (tx, commands) = channel().unwrap();
+        let (replies, rx) = channel().unwrap();
+        tx.send(Envelope {
+            released: vec![(0, 1)],
+            request: icon(),
+        })
+        .unwrap();
+        drop(tx);
+        assert!(
+            run(
+                Bootstrap { commands, replies },
+                "quickjs-ng".into(),
+                crate::quickjs,
+                None
+            )
+            .is_err()
+        );
+        assert!(matches!(rx.recv(), Ok(Response::Hello { .. })));
+        assert!(rx.recv().is_err());
+    }
+
     fn state() -> State {
         State {
             factory: crate::quickjs,

@@ -17,6 +17,40 @@ use std::{
     time::{Duration, Instant},
 };
 
+impl crate::Distribution {
+    /// Decode one HTML §4.6.6 icon in a fresh, verified process, without a page or broker.
+    /// The 16×16 result is private RGBA8. Invalid or disabled SVG returns no image.
+    /// As with other blocking controller operations, call this off the UI thread.
+    ///
+    /// # Errors
+    /// Returns a launch, verification, IPC or deadline error. Never retry with weaker isolation.
+    pub fn decode_svg_icon(
+        &self,
+        bytes: &[u8],
+        timeout: Duration,
+        isolation: impl Into<LaunchPolicy>,
+    ) -> Result<Option<lavacat_paint::Image>, RunnerError> {
+        if bytes.len() > crate::MAX_ICON_BYTES {
+            return Ok(None);
+        }
+        let input = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        if input.trim_ascii_start().first() != Some(&b'<') {
+            return Ok(None);
+        }
+        // Only this launch may receive the icon. Never forward its bytes to an
+        // active document, even if both requests have the same origin.
+        let mut child = self.start_with_isolation(timeout, isolation)?;
+        let request = Request::RenderSvgIcon(recovery::transfer(bytes)?);
+        match child.request(request)? {
+            Response::SvgIcon(pixels) => Ok(pixels.map(|rows| {
+                let side = crate::protocol::ICON_SIDE as u32;
+                lavacat_paint::Image::new(side, side, rows.as_flattened().as_flattened().to_vec())
+            })),
+            _ => Err(error("invalid icon reply")),
+        }
+    }
+}
+
 /// One process per page. The controller exchanges versioned commands and owns
 /// immutable recovery checkpoints, never a live Document or engine instance.
 ///

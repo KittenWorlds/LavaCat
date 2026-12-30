@@ -51,8 +51,11 @@ impl KeyInput {
     }
 }
 
+#[cfg(any(feature = "controller", all(feature = "service", feature = "svg")))]
+pub(crate) const MAX_ICON_BYTES: usize = 512 * 1024;
+
 /// Protocol ABI. A distribution must agree before a context can be created.
-pub const ABI_VERSION: u32 = 9;
+pub const ABI_VERSION: u32 = 10;
 /// The browser consolidates at most four inactive tabs in one process.
 pub const MAX_BACKGROUND_PAGES: usize = 4;
 /// Maximum simultaneously retained layout frames per process.
