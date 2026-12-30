@@ -513,6 +513,39 @@ def check_stroke_svg(browser, window):
     print("SVG-7: butt/round/square, zero-length caps, miter/round/bevel, limit twice", flush=True)
 
 
+def check_svg_dashes(browser, window):
+    # SVG-8. Compare full on/off rows, including the repeated odd list.
+    address(SITE + "/platform/svg-dashes.html")
+    ready(lambda: "SVG 虚线图案" in xdo("getwindowname", window), browser, "SVG-8")
+
+    def painted():
+        data = subprocess.check_output(
+            ["import", "-window", window, "-crop", "160x240+24+0", "-depth", "8", "rgb:-"],
+            timeout=5,
+        )
+        stride = 160 * 3
+        if len(data) != stride * 240:
+            raise AssertionError("expected a 160x240 RGB crop")
+        rows = [data[i:i+stride] for i in range(0, len(data), stride)]
+        pale, green, purple = map(bytes.fromhex, ("e2eaf2", "14776b", "7b3d9c"))
+        if pale * 160 not in rows:
+            return False
+        top = rows.index(pale * 160)
+        if top + 96 > len(rows):
+            return False
+        for y, pattern in [(16, green*12+pale*4), (36, green*4+pale*4+green*8), (56, green*8+pale*8)]:
+            if rows[top+y] != pale*8 + pattern*9 + pale*8:
+                return False
+        dots = rows[top+76]
+        return all(dots[x*3:x*3+3] == ink for x, ink in
+                   [(8, purple), (16, pale), (24, purple), (136, purple), (144, pale)])
+
+    ready(painted, browser, "SVG-8 dashed rows and dots")
+    if stats().get("/platform/dashes.svg") != 1:
+        raise AssertionError("expected one external dashed SVG request")
+    print("SVG-8: inherited dashes, phase, odd repeat and zero-length dots", flush=True)
+
+
 def assert_svg_inert():
     if any(n for key, n in stats().items() if key.startswith("/platform/svg-skipped-")):
         raise AssertionError("SVG integration point requested a nested resource")
@@ -600,6 +633,7 @@ def main():
         check_svg_layout(browser, window)
         check_inline_svg(browser, window)
         check_stroke_svg(browser, window)
+        check_svg_dashes(browser, window)
         check(browser, window)
         # Include asynchronous favicon completion after leaving the page.
         assert_svg_inert()

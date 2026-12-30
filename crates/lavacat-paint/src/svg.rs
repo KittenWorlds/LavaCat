@@ -88,24 +88,27 @@ impl SvgScene {
         }
         let (path, cost) = parse_path(data, MAX_SEGMENTS - self.segments)?;
         self.push_geometry(
-            path,
-            cost,
-            data.len(),
+            geometry::Geometry {
+                path,
+                cost,
+                bytes: data.len(),
+            },
             fill,
             stroke.map(|(color, width)| StrokePaint::new(color, width)),
+            None,
             None,
         )
     }
 
     fn push_geometry(
         &mut self,
-        path: BezPath,
-        cost: usize,
-        bytes: usize,
+        shape: geometry::Geometry,
         fill: Option<(Color, FillRule)>,
         stroke: Option<StrokePaint>,
+        dashed: Option<BezPath>,
         caps: Option<BezPath>,
     ) -> Result<(), SvgError> {
+        let geometry::Geometry { path, cost, bytes } = shape;
         let cost = cost
             .checked_add(caps.as_ref().map_or(0, |path| path.elements().len()))
             .ok_or(SvgError::Limit)?;
@@ -132,7 +135,8 @@ impl SvgScene {
                     .push(Command::PushOpacity(f32::from(ink.color.a) / 255.0));
                 ink.color.a = 255;
             }
-            self.commands.push(Command::StrokePath(path, ink));
+            let stroke_path = dashed.map_or(path, Arc::new);
+            self.commands.push(Command::StrokePath(stroke_path, ink));
             if let Some(dots) = caps {
                 self.commands.push(Command::FillPath(
                     Arc::new(dots),

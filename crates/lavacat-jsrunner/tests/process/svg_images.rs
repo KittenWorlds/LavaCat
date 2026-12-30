@@ -22,6 +22,7 @@ impl NetworkFetcher for Fixtures {
         self.0.lock().unwrap().push(req.url.clone());
         assert_eq!(destination, Destination::Image);
         let body: &[u8] = match req.url.as_str() {
+            "https://example.test/path/dashes.svg" => include_bytes!("../../../../tools/acceptance/pages/platform/dashes.svg"),
             "https://example.test/path/icon.svg" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12"><path fill="red" d="M0 0H12V12H0Z"/></svg>"#,
             "https://example.test/path/dtd.svg" => br#"<!DOCTYPE svg SYSTEM "https://example.test/path/forbidden"><svg xmlns="http://www.w3.org/2000/svg"/>"#,
             "https://example.test/path/ref.svg" => br#"<svg xmlns="http://www.w3.org/2000/svg"><image href="forbidden"/></svg>"#,
@@ -82,6 +83,58 @@ fn static_images_use_target_sizes_and_survive_offline_recovery() {
             seen,
             ["dtd.svg", "icon.svg", "ref.svg", "script.svg"]
                 .map(|file| format!("https://example.test/path/{file}"))
+        );
+        runner.terminate();
+    }
+}
+
+fn check_dashes(frame: &LayoutFrame) {
+    let scene = frame.scene_for_band(0., 900., |_| None);
+    let images: Vec<_> = scene
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            Command::DrawImage { image, .. } => Some(&scene.images[*image]),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images.len(), 1);
+    let img = images[0];
+    assert_eq!((img.width, img.height), (160, 96));
+    let green = [20, 119, 107, 255];
+    let pale = [226, 234, 242, 255];
+    let purple = [123, 61, 156, 255];
+    for x in 8..152 {
+        let step = (x - 8) % 16;
+        for (y, on) in [(16, step < 12), (36, (step + 8) % 16 < 12), (56, step < 8)] {
+            assert_eq!(
+                img.pixel(x, y),
+                Some(if on { green } else { pale }),
+                "{x} {y}"
+            );
+        }
+    }
+    for x in (8..152).step_by(16) {
+        assert_eq!(img.pixel(x, 76), Some(purple));
+        assert_eq!(img.pixel(x + 8, 76), Some(pale));
+    }
+}
+
+#[test]
+fn external_dashes_survive_both_engine_replays_without_refetch() {
+    let html = include_str!("../../../../tools/acceptance/pages/platform/svg-dashes.html");
+    for engine in [executable(), env!("CARGO_BIN_EXE_lavacat-jsrunner-boa")] {
+        let fixtures = Arc::new(Fixtures::default());
+        let broker = ResourceBroker::with_fetcher(fixtures.clone()).unwrap();
+        let mut runner = launch(engine, 15);
+        let opened = runner.open_page_with_broker(nav(html), &broker).unwrap();
+        assert_eq!(opened.effects.script_errors, 0);
+        check_dashes(&opened.frame.unwrap());
+        runner.terminate();
+        check_dashes(&runner.recover_page().unwrap().frame.unwrap());
+        assert_eq!(
+            *fixtures.0.lock().unwrap(),
+            ["https://example.test/path/dashes.svg"]
         );
         runner.terminate();
     }

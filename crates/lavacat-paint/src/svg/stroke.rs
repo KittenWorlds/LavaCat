@@ -1,6 +1,8 @@
 //! SVG 2 §13.5.3–5。描边使用值和 CPU 后端之间的转换。
 
 mod caps;
+mod dash;
+pub(super) use dash::Dashes;
 
 use vello_cpu::kurbo::{Cap, Join, Stroke};
 

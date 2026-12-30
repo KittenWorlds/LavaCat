@@ -445,3 +445,128 @@ fn an_open_curve_returning_to_its_origin_is_not_a_zero_length_subpath() {
     }
     assert_eq!(img.pixel(14, 6), Some([0; 4]));
 }
+
+#[test]
+fn dash_intervals_are_inherited_restarted_and_independent_of_the_fill() {
+    let image = draw(
+        "stroke='red' stroke-width='2' stroke-dasharray='4 4'",
+        "<path d='M2 2H38 M2 6H38'/><rect x='2' y='10' width='36' height='8' fill='#0033cc'/>",
+    )
+    .unwrap();
+    for y in [2, 6] {
+        for x in 2..38 {
+            assert_eq!(
+                image.pixel(x, y),
+                Some(if (x - 2) % 8 < 4 { RED } else { [0; 4] }),
+                "{x} {y}"
+            );
+        }
+    }
+    assert_eq!(image.pixel(8, 14), Some(BLUE));
+    assert_eq!(image.pixel(3, 10), Some(RED));
+    assert_eq!(image.pixel(8, 10), Some(BLUE));
+}
+
+#[test]
+fn dash_expansion_cannot_evade_the_shared_path_budget() {
+    let data = "<path d='M0 1H1000' stroke='red' stroke-dasharray='.01 .01'/>";
+    assert!(matches!(draw("", data), Err(SvgError::Limit)));
+}
+
+#[test]
+fn dash_offsets_and_odd_lists_restart_in_user_units() {
+    let body = "<path d='M0 2H40M0 6H40'/><path d='M0 10H40' stroke-dashoffset='-4'/><path d='M0 14H40' stroke-dasharray='none'/><path d='M0 18H40' stroke-dasharray='0 0'/>";
+    let img = draw(
+        "stroke='red' stroke-width='2' stroke-dasharray='4px' stroke-dashoffset='inherit'",
+        body,
+    )
+    .unwrap();
+    for x in 0..40 {
+        for (y, on) in [
+            (2, x % 8 < 4),
+            (6, x % 8 < 4),
+            (10, x % 8 >= 4),
+            (14, true),
+            (18, true),
+        ] {
+            assert_eq!(
+                img.pixel(x, y),
+                Some(if on { RED } else { [0; 4] }),
+                "{x} {y}"
+            );
+        }
+    }
+    let offset = draw(
+        "stroke='red' stroke-width='2' stroke-dasharray='2,2 4' stroke-dashoffset='34'",
+        "<path d='M0 1H40' stroke-dasharray='inherit'/>",
+    )
+    .unwrap();
+    for x in 0..40 {
+        let on = matches!((x+2)%16,0..=1|4..=7|10..=11);
+        assert_eq!(
+            offset.pixel(x, 1),
+            Some(if on { RED } else { [0; 4] }),
+            "x={x}"
+        );
+    }
+}
+
+#[test]
+fn dash_rejects_invalid_lengths_and_limits_work_across_the_document() {
+    for pattern in [
+        "", ",4", "1,", "1,,2", "1, ,2", "1% 3", "-1 2", "auto", "1 3px2", "1 none",
+    ] {
+        let attrs = format!("stroke='red' stroke-dasharray='{pattern}'");
+        assert!(
+            matches!(draw(&attrs, "<path d='M0 1H40'/>"), Err(SvgError::Invalid)),
+            "{pattern}"
+        );
+    }
+    let limit = |pattern: &str, body: &str| {
+        let attrs = format!("stroke='red' stroke-dasharray='{pattern}'");
+        assert!(
+            matches!(draw(&attrs, body), Err(SvgError::Limit)),
+            "{pattern}"
+        );
+    };
+    limit(&"1 ".repeat(33), "<path d='M0 1H40'/>");
+    limit("1e-200", "<path d='M0 1H40'/>");
+    limit("1 1", "<path d='M0 1Q5000 0 0 1'/>");
+    limit("1 1", "<path d='M0 1C0 5000 100 5000 0 1'/>");
+    limit("1 1", "<path d='M0 1L3000 1Z'/>");
+    limit("1 1", "<path d='M0 1H2400'/><path d='M0 3H2400'/>");
+    limit("0 1", "<path d='M0 1H1600' stroke-linecap='round'/>");
+    assert!(
+        draw(
+            "stroke='red' stroke-dasharray='4 2'",
+            "<path d='M0 2Q8 8 14 5C24 5 28 6 36 2Z'/>"
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn dash_zero_length_pieces_obey_the_phase_and_line_cap() {
+    let img = draw(
+        "stroke='red' stroke-width='4' stroke-linecap='round' stroke-dasharray='0,8'",
+        "<path d='M4 4H36 M4 12H36'/>",
+    )
+    .unwrap();
+    for y in [4, 12] {
+        assert_eq!(img.pixel(4, y), Some(RED));
+        assert_eq!(img.pixel(8, y), Some([0; 4]));
+        assert_eq!(img.pixel(12, y), Some(RED));
+    }
+    let img = draw(
+        "stroke='red' stroke-width='4' stroke-linecap='square' stroke-dasharray='4,4'",
+        "<path d='M6 5Z M12 5H12 M18 5'/><path d='M24 5H24' stroke-dashoffset='5'/>",
+    )
+    .unwrap();
+    for x in [6, 12] {
+        assert_eq!(img.pixel(x, 5), Some(RED), "{x}");
+    }
+    for x in [18, 24] {
+        assert_eq!(img.pixel(x, 5), Some([0; 4]), "{x}");
+    }
+    assert_eq!(img.pixel(0, 0), Some([0; 4]));
+}

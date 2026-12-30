@@ -1,5 +1,6 @@
 //! SVG 2 §13：只解析表现属性。currentColor 在使用值阶段解析。
 
+use crate::svg::stroke::Dashes;
 use roxmltree::Node;
 use svgtypes::Paint;
 use vello_cpu::kurbo::Affine;
@@ -92,6 +93,7 @@ pub(super) struct Style {
     fill_opacity: f32,
     stroke: Option<Ink>,
     stroke_width: f32,
+    pub(super) dashes: Dashes,
     cap: LineCap,
     join: LineJoin,
     miter_limit: f32,
@@ -108,6 +110,7 @@ impl Default for Style {
             fill_opacity: 1.0,
             stroke: None,
             stroke_width: 1.0,
+            dashes: Dashes::default(),
             cap: LineCap::Butt,
             join: LineJoin::Miter,
             miter_limit: 4.0,
@@ -167,6 +170,10 @@ impl Style {
             }
             self.miter_limit = limit as f32;
         }
+        self.dashes.inherit(
+            node.attribute("stroke-dasharray"),
+            node.attribute("stroke-dashoffset"),
+        )?;
         self.fill_opacity = opacity(node.attribute("fill-opacity"), self.fill_opacity)?;
         self.stroke_opacity = opacity(node.attribute("stroke-opacity"), self.stroke_opacity)?;
         Ok(self)

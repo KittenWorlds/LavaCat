@@ -8,6 +8,7 @@ mod viewport;
 use roxmltree::{Document, Node, ParsingOptions};
 use vello_cpu::kurbo::{Affine, Point};
 
+use super::stroke::Dashes;
 use super::{
     Color, Command, FillRule, Image, LineCap, LineJoin, MAX_COORD, MAX_PATH_BYTES, MAX_PIXELS,
     MAX_SEGMENTS, Size, StrokePaint, SvgError, SvgScene, checked_point, geometry, validate_size,
@@ -213,7 +214,7 @@ impl Builder {
             fill: style.fill(),
             stroke: style.stroke(),
         };
-        self.emit(geometry, transform, paint, |builder| {
+        self.emit(geometry, transform, paint, &style.dashes, |builder| {
             for child in node.children().filter(Node::is_element) {
                 builder.visit(child, style, transform)?;
             }
@@ -227,6 +228,7 @@ impl Builder {
         geometry: Option<geometry::Geometry>,
         transform: Affine,
         paint: InlinePaint,
+        dashes: &Dashes,
         children: impl FnOnce(&mut Self) -> Result<(), SvgError>,
     ) -> Result<(), SvgError> {
         let opacity = paint.opacity;
@@ -237,13 +239,14 @@ impl Builder {
             self.layers_left = self.layers_left.checked_sub(1).ok_or(SvgError::Limit)?;
             self.scene.commands.push(Command::PushOpacity(opacity));
         }
-        if let Some(shape) = geometry {
+        if let Some(mut shape) = geometry {
             let bounds = shape.path.control_box();
             for rect in [bounds, transform.transform_rect_bbox(bounds)] {
                 checked_point(Point::new(rect.x0, rect.y0))?;
                 checked_point(Point::new(rect.x1, rect.y1))?;
             }
             let mut caps = None;
+            let mut dashed = None;
             if let Some(ink) = paint.stroke {
                 let [a, b, c, d, _, _] = transform.as_coeffs();
                 let scale = (a.abs() + c.abs()).max(b.abs() + d.abs());
@@ -252,20 +255,19 @@ impl Builder {
                 let remaining = (MAX_SEGMENTS - self.scene.segments)
                     .checked_sub(shape.cost)
                     .ok_or(SvgError::Limit)?;
-                caps = ink.zero_caps(&shape.path, transform, remaining)?;
+                let mut left = remaining;
+                if ink.width > 0.0 && ink.color.a > 0 {
+                    dashed = dashes.expand(&shape.path, transform, &mut left)?;
+                    shape.cost += remaining - left;
+                }
+                caps = ink.zero_caps(dashed.as_ref().unwrap_or(&shape.path), transform, left)?;
                 if caps.is_some() && ink.color.a < 255 {
                     self.layers_left = self.layers_left.checked_sub(1).ok_or(SvgError::Limit)?;
                 }
             }
             self.scene.commands.push(Command::Transform(transform));
-            self.scene.push_geometry(
-                shape.path,
-                shape.cost,
-                shape.bytes,
-                paint.fill,
-                paint.stroke,
-                caps,
-            )?;
+            self.scene
+                .push_geometry(shape, paint.fill, paint.stroke, dashed, caps)?;
         } else {
             children(self)?;
         }

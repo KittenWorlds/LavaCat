@@ -202,6 +202,7 @@ QuickJS 和 Boa 分别加载包含超深子树、64 KiB 属性和无效 CSS 声�
 | SVG-1 | `/platform/svg-image.html` | 40px 青橙图标和两个 120 × 80px 宽框。圆心白色，宽框左右各留 20px。最后的框没有红色或图片。首次访问时 `/stats` 的 static.svg 和 blocked.svg 各 1 次，forbidden-image.png 为 0。 |
 | SVG-6 | `/platform/svg-inline.html` | 猫脸居中，两边各 20px 留白。橙色椭圆和正圆上下排列，坏路径所在行保持浅底。点击使三行图形从青色切换到紫色，再次点击恢复。内嵌图片请求数为零。 |
 | SVG-7 | `/platform/svg-stroke.html` | 青线端点依次为平头、圆头、方头。第二行左边有圆点，第三行右边有方点，第一行没有点。紫色转角依次为尖角、圆角、斜切角。点击后第一条线变为方头，尖角变为斜切角，再点恢复。 |
+| SVG-8 | `/platform/svg-dashes.html` | 四行分别是 12px 青线隔 4px、向左偏移 8px、8px 等长虚实相间和等距紫色圆点。外部图片请求一次。 |
 | SVG-5 | `/platform/svg-layout.html` | 只有 viewBox 的空 SVG 撑开父盒。点击按钮切换可用宽度，青色背景从 320 × 80px 变成 192 × 48px，再点恢复。橙条随之移动 32px，紧贴青色下缘。 |
 | SVG-4 | `/platform/svg-favicon-old.html` ↔ `/platform/svg-favicon-new.html` | 手动切换显示红色和绿色 16px 方块。`font-window.py` 启动的验收站设置 `LAVACAT_TEST_HOLD_ICONS=1`，仅首次 GET 暂存各图标，POST 到带 `/release` 前缀的独立路径放行，15 秒未放行即失败。新页面打开后才放行旧图标，新响应到达前地址栏无红色。各访问两次后 `late-old.svg` 请求 2 次、`late-new.svg` 请求 1 次。 |
 | SVG-3 | `/platform/svg-inert.html` | 标题为“SVG 静态子树通过”，正文出现 `outer-script-ok`。SVG 内的脚本、图标、媒体与图片不生效。`/stats` 中 `/platform/svg-skipped-` 开头路径请求数均为零。 |

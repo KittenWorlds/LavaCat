@@ -172,12 +172,18 @@ impl Tree<'_> {
             };
             Some(shape)
         };
-        builder.emit(geometry, transform, paint, |builder| {
-            for child in node.children() {
-                self.visit(builder, child, transform, depth + 1)?;
-            }
-            Ok(())
-        })
+        builder.emit(
+            geometry,
+            transform,
+            paint,
+            &super::Dashes::default(),
+            |builder| {
+                for child in node.children() {
+                    self.visit(builder, child, transform, depth + 1)?;
+                }
+                Ok(())
+            },
+        )
     }
 }
 
