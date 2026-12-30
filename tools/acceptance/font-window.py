@@ -310,6 +310,16 @@ def check_svg_pixels(browser, window):
     print("SVG-1: target sizes, 20px gutters, one request per URL, no nested request", flush=True)
 
 
+def favicon_pixels(window):
+    pixels = subprocess.check_output(
+        ["import", "-window", window, "-crop", "16x16+104+10", "-depth", "8", "rgb:-"],
+        timeout=5,
+    )
+    if len(pixels) != 16 * 16 * 3:
+        raise AssertionError("expected the 16px address bar icon")
+    return pixels
+
+
 def check_svg_favicon(browser, window):
     # SVG-2 reads the address bar itself, outside the page's content area.
     valid = "/platform/svg-favicon.html"
@@ -319,12 +329,7 @@ def check_svg_favicon(browser, window):
     before = stats()
 
     def painted():
-        pixels = subprocess.check_output(
-            ["import", "-window", window, "-crop", "16x16+104+10", "-depth", "8", "rgb:-"],
-            timeout=5,
-        )
-        if len(pixels) != 16 * 16 * 3:
-            raise AssertionError("expected the 16px address bar icon")
+        pixels = favicon_pixels(window)
         band = bytes.fromhex("14776b") * 8 + bytes.fromhex("f9ac35") * 8
         if bytes.fromhex("d7154c") * 6 in pixels:
             raise AssertionError("blocked SVG favicon was rendered")
@@ -352,6 +357,49 @@ def check_svg_favicon(browser, window):
     if not expect(icon, 1) or stats().get("/platform/forbidden-image.png", 0):
         raise AssertionError("repeated icon load or unapproved nested request")
     print("SVG-2: 16px address bar icon, stale icon cleared, positive cache hit", flush=True)
+
+
+def check_late_favicon(browser, window):
+    # SVG-4. No timer races: release each response after observing its
+    # request. The second request is a barrier for handling the first reply.
+    old, new = "/platform/late-old.svg", "/platform/late-new.svg"
+    first, second = "/platform/svg-favicon-old.html", "/platform/svg-favicon-new.html"
+    red, green = bytes.fromhex("be2554") * 16, bytes.fromhex("116652") * 16
+
+    def release(icon):
+        with HTTP.open(SITE + "/release" + icon, data=b"", timeout=2) as response:
+            if response.status != 204:
+                raise AssertionError(f"icon was not held: {icon}")
+
+    def visit(path, title, count):
+        address(SITE + path)
+        ready(lambda: stats().get(path) == count and title in xdo("getwindowname", window),
+              browser, f"SVG-4 {path} visit {count}")
+
+    visit(first, "SVG 旧页图标", 1)
+    ready(lambda: stats().get(old) == 1, browser, "SVG-4 held old request")
+    visit(second, "SVG 新页图标", 1)
+    if stats().get(new, 0):
+        raise AssertionError("a second favicon job ran while the first was busy")
+    release(old)
+    ready(lambda: stats().get(new) == 1, browser, "SVG-4 held new request")
+    pixels = favicon_pixels(window)
+    if red in pixels or green in pixels:
+        raise AssertionError("premature icon or stale response on new page")
+    release(new)
+    ready(lambda: favicon_pixels(window) == green * 16, browser, "SVG-4 new icon")
+
+    # The stale result must not have entered the session cache. The same
+    # URL now decodes successfully, while the new icon is reused on return.
+    visit(first, "SVG 旧页图标", 2)
+    ready(lambda: favicon_pixels(window) == red * 16, browser, "SVG-4 retried old icon")
+    visit(second, "SVG 新页图标", 2)
+    ready(lambda: favicon_pixels(window) == green * 16, browser, "SVG-4 reused new icon")
+    counts = stats()
+    for key, expected in ((old, 2), (new, 1), (first, 2), (second, 2)):
+        if counts.get(key) != expected:
+            raise AssertionError(f"{key} expected {expected}, got {counts.get(key)}")
+    print("SVG-4: stale reply dropped, old=2, new=1, both 16px icons verified", flush=True)
 
 
 def assert_svg_inert():
@@ -420,7 +468,7 @@ def main():
     with ExitStack() as stack:
         server = subprocess.Popen(
             ["node", "tools/acceptance/server.cjs"],
-            cwd=ROOT, env=dict(os.environ, PORT=str(PORT)),
+            cwd=ROOT, env=dict(os.environ, PORT=str(PORT), LAVACAT_TEST_HOLD_ICONS="1"),
             stdout=subprocess.DEVNULL,
         )
         stack.callback(stop, server)
@@ -437,6 +485,7 @@ def main():
         check_svg_pixels(browser, window)
         check_svg_favicon(browser, window)
         check_svg_inert(browser, window)
+        check_late_favicon(browser, window)
         check(browser, window)
         # Include asynchronous favicon completion after leaving the page.
         assert_svg_inert()

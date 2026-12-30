@@ -82,6 +82,31 @@ function send(res, status, headers, body) {
   res.end(body);
 }
 
+// SVG-4. Only the native window test holds the first response for each
+// icon. Manual visits work without a second client or any timing controls.
+const iconColors = new Map([["old", "#be2554"], ["new", "#116652"]]);
+const holdFirst = new Set(process.env.LAVACAT_TEST_HOLD_ICONS === "1" ? iconColors.keys() : []);
+const heldIcons = new Map();
+
+function sendTestIcon(res, key) {
+  const body = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="${iconColors.get(key)}"/></svg>`;
+  const finish = () => send(res, 200, { "Content-Type": MIME[".svg"], "Cache-Control": "no-store" }, body);
+  if (!holdFirst.delete(key)) return finish();
+  const timer = setTimeout(() => {
+    heldIcons.delete(key);
+    send(res, 504, {}, "test did not release icon");
+  }, 15000);
+  heldIcons.set(key, () => {
+    clearTimeout(timer);
+    heldIcons.delete(key);
+    finish();
+  });
+  res.on("close", () => {
+    clearTimeout(timer);
+    heldIcons.delete(key);
+  });
+}
+
 function sendFile(res, file, extraHeaders = {}) {
   if (!existsSync(file) || !statSync(file).isFile()) {
     send(res, 404, { "Content-Type": "text/plain; charset=utf-8" }, "not found");
@@ -139,6 +164,16 @@ http
     console.log(`REQ ${req.method} ${decoded} ua=${req.headers["user-agent"] ?? "-"}`);
     bump(decoded);
 
+    const testIcon = /^\/platform\/late-(old|new)\.svg$/.exec(decoded);
+    if (testIcon && req.method === "GET") return sendTestIcon(res, testIcon[1]);
+    // Use a distinct control path. /stats counts requests of all methods.
+    const control = /^\/release\/platform\/late-(old|new)\.svg$/.exec(decoded);
+    if (control && req.method === "POST") {
+      const release = heldIcons.get(control[1]);
+      if (!release) return send(res, 409, {}, "no held icon");
+      release();
+      return send(res, 204, {}, "");
+    }
     if (decoded.startsWith("/media/")) {
       return sendMedia(req, res, decoded.slice("/media/".length));
     }
