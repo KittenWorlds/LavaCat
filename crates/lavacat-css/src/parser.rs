@@ -1714,9 +1714,10 @@ mod tests {
     }
 
     /// 命中的 @media 规则真实参与级联。
+    #[cfg(feature = "cascade")]
     #[test]
     fn media_rules_participate_in_cascade() {
-        use crate::{compute_document_styles, html_ua_stylesheet, test_support};
+        use crate::{compute_document_styles, test_support};
 
         let document = test_support::build_document("<p>x</p>");
         let sheet = Stylesheet::parse_with_viewport(
@@ -1726,7 +1727,7 @@ mod tests {
                 height: 600.0,
             },
         );
-        let styles = compute_document_styles(&document, &[&sheet], Some(html_ua_stylesheet()));
+        let styles = compute_document_styles(&document, &[&sheet], test_support::ua_sheet());
         let p = test_support::find_first_by_name(&document, "p").expect("p");
         assert_eq!(styles[&p].color, Rgba::opaque(0, 0, 255), "命中块参与级联");
     }

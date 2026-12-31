@@ -12,7 +12,7 @@
 //! 样式表（`ua`）。
 //!
 //! **Feature**：按上表的五个模块一一对应，默认全开。依赖链为
-//! `values` → `selectors` → `stylesheets` → {`cascade`, `ua-stylesheet`}，
+//! {`values`, `selectors`} → `stylesheets` → {`cascade`, `ua-stylesheet`}，
 //! 各 feature 按需上拉依赖（见 Cargo.toml）。
 
 #![forbid(unsafe_code)]
@@ -23,7 +23,7 @@ mod cascade;
 mod parser;
 #[cfg(feature = "selectors")]
 mod selector;
-#[cfg(test)]
+#[cfg(all(test, feature = "selectors"))]
 mod test_support;
 #[cfg(feature = "ua-stylesheet")]
 mod ua;

@@ -3637,6 +3637,7 @@ mod tests {
         // gridshorthand：gap 两值、inset 四值
     }
 
+    #[cfg(feature = "stylesheets")]
     #[test]
     fn gap_and_inset_shorthands_expand() {
         let sheet =

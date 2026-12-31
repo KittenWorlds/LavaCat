@@ -5,6 +5,19 @@
 use lavacat_dom::{Document, NodeId, NodeKind};
 use lavacat_html::ParseOptions;
 
+/// 级联测试按当前功能集选择 HTML 默认样式表，关闭该功能时仍比较两条匹配路径。
+#[cfg(feature = "cascade")]
+pub(crate) fn ua_sheet() -> Option<&'static crate::Stylesheet> {
+    #[cfg(feature = "ua-stylesheet")]
+    {
+        Some(crate::html_ua_stylesheet())
+    }
+    #[cfg(not(feature = "ua-stylesheet"))]
+    {
+        None
+    }
+}
+
 /// 解析完整 HTML 文档。
 #[must_use]
 pub fn build_document(html: &str) -> Document {

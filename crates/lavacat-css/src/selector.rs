@@ -17,10 +17,6 @@
 //! `parser` 消费，故上层 feature 关闭时它们暂无读取方——此时按模块整体抑制
 //! dead_code。
 
-#![cfg_attr(
-    not(any(feature = "stylesheets", feature = "cascade")),
-    allow(dead_code)
-)]
 #![cfg_attr(not(feature = "cascade"), allow(dead_code))]
 
 use std::borrow::Borrow;

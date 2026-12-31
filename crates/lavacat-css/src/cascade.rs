@@ -1854,6 +1854,7 @@ mod svg_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "ua-stylesheet")]
     use crate::html_ua_stylesheet;
     use crate::test_support::{build_document, find_first_by_name};
     use crate::value::GridTrack;
@@ -2413,6 +2414,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "ua-stylesheet")]
     #[test]
     fn html_ua_stylesheet_provides_rendering_defaults() {
         let document =
@@ -2686,6 +2688,7 @@ mod tests {
     }
 
     /// UA 表给 `<pre>` 系元素 `white-space: pre`，author 声明可覆盖。
+    #[cfg(feature = "ua-stylesheet")]
     #[test]
     fn ua_stylesheet_sets_white_space_pre() {
         let document = build_document("<pre>a\nb</pre><div>c</div>");
@@ -2704,6 +2707,7 @@ mod tests {
     /// UA 表给 `<a>` 链接 `text-decoration: underline`（WHATWG §15.3.4
     /// Phrasing content 中 `:link`/`:visited` 规则的无伪类近似），非 a
     /// 元素不受影响，author 声明可覆盖。
+    #[cfg(feature = "ua-stylesheet")]
     #[test]
     fn ua_stylesheet_sets_link_underline() {
         let document = build_document("<a href=\"https://example.com\">link</a><p>text</p>");
@@ -2966,18 +2970,18 @@ mod tests {
                 "div { color: black } .c { color: gray } #t { color: white } div { color: red !important }",
             ),
         ];
-        let ua_sheet = crate::ua::html_ua_stylesheet();
+        let ua_sheet = crate::test_support::ua_sheet();
         for (index, (html, css)) in CASES.iter().enumerate() {
             let document = build_document(html);
             let sheet = Stylesheet::parse(css);
-            let bucketed = compute_document_styles(&document, &[&sheet], Some(ua_sheet));
+            let bucketed = compute_document_styles(&document, &[&sheet], ua_sheet);
             let mut full = HashMap::new();
             walk_unbucketed(
                 &document,
                 document.root(),
                 None,
                 &[&sheet],
-                Some(ua_sheet),
+                ua_sheet,
                 None,
                 &mut full,
             );
