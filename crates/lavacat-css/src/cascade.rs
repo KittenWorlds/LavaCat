@@ -22,9 +22,10 @@ use crate::value::{
     FontSizeValue, FontStyleValue, FontWeightValue, GapValue, GridAutoFlowValue, GridTrackList,
     InsetValue, JustifyContentValue, LineHeightValue, MAX_CSS_LENGTH, MarginValue, OverflowValue,
     OverflowWrapValue, PaddingValue, PositionValue, PropertyId, PropertyValue, Rgba, SizeValue,
-    SpacingValue, SvgFillRule, SvgLineCap, SvgLineJoin, SvgPaint, TabSizeValue, TextAlignValue,
-    TextDecorationColorValue, TextDecorationLineValue, TextDecorationStyleValue, TextIndentValue,
-    ViewportUnit, WhiteSpaceValue, WordBreakValue, ZIndexValue, parse_declared_value,
+    SpacingValue, SvgDashArray, SvgDashLength, SvgFillRule, SvgLineCap, SvgLineJoin, SvgPaint,
+    TabSizeValue, TextAlignValue, TextDecorationColorValue, TextDecorationLineValue,
+    TextDecorationStyleValue, TextIndentValue, ViewportUnit, WhiteSpaceValue, WordBreakValue,
+    ZIndexValue, parse_declared_value,
 };
 
 /// 本层 UA 的 medium 字号基准（CSS Fonts 4 §2.5：initial 值由 UA 决定，
@@ -32,7 +33,7 @@ use crate::value::{
 pub(crate) const MEDIUM_FONT_SIZE: f32 = 16.0;
 
 /// SVG 2 §13 的可继承绘制属性。HTML 祖先也可指定这些属性。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SvgStyle {
     /// 内部填充。currentColor 在形状上求使用值。
     pub fill: SvgPaint,
@@ -48,6 +49,10 @@ pub struct SvgStyle {
     pub stroke_linejoin: SvgLineJoin,
     /// 斜接长度与描边宽度之比的上限。
     pub stroke_miterlimit: f32,
+    /// 虚线的实段与间隔，百分比在绘制时求值。
+    pub stroke_dasharray: SvgDashArray,
+    /// 虚线的起始偏移，可为负值。
+    pub stroke_dashoffset: SvgDashLength,
     /// 填充画笔的不透明度，范围为 0..=1。
     pub fill_opacity: f32,
     /// 描边画笔的不透明度，范围为 0..=1。
@@ -64,6 +69,8 @@ impl Default for SvgStyle {
             stroke_linecap: SvgLineCap::Butt,
             stroke_linejoin: SvgLineJoin::Miter,
             stroke_miterlimit: 4.0,
+            stroke_dasharray: SvgDashArray::None,
+            stroke_dashoffset: SvgDashLength::Px(0.0),
             fill_opacity: 1.0,
             stroke_opacity: 1.0,
         }
@@ -333,6 +340,8 @@ impl PropertyId {
                 | Self::StrokeLinecap
                 | Self::StrokeLinejoin
                 | Self::StrokeMiterlimit
+                | Self::StrokeDasharray
+                | Self::StrokeDashoffset
                 | Self::FillOpacity
                 | Self::StrokeOpacity
                 | Self::FontSize
@@ -357,7 +366,7 @@ impl PropertyId {
 /// 顺序承载计算依赖：`FontSize` 先于 `LineHeight`（百分比按自身字号折算）、
 /// `Color` 先于 border / text-decoration 颜色（currentcolor）、border style
 /// 先于 width（none/hidden 时宽度归零）。
-const PROPERTY_ORDER: [PropertyId; 84] = [
+const PROPERTY_ORDER: [PropertyId; 86] = [
     PropertyId::Display,
     PropertyId::Color,
     PropertyId::Fill,
@@ -373,6 +382,8 @@ const PROPERTY_ORDER: [PropertyId; 84] = [
     PropertyId::BackgroundColor,
     PropertyId::BackgroundImage,
     PropertyId::FontSize,
+    PropertyId::StrokeDasharray,
+    PropertyId::StrokeDashoffset,
     PropertyId::FontWeight,
     PropertyId::FontStyle,
     PropertyId::FontFamily,
@@ -496,6 +507,8 @@ fn presentation_attributes(document: &Document, element: NodeId) -> Vec<Declarat
                 "stroke-linecap" => PropertyId::StrokeLinecap,
                 "stroke-linejoin" => PropertyId::StrokeLinejoin,
                 "stroke-miterlimit" => PropertyId::StrokeMiterlimit,
+                "stroke-dasharray" => PropertyId::StrokeDasharray,
+                "stroke-dashoffset" => PropertyId::StrokeDashoffset,
                 "fill-opacity" => PropertyId::FillOpacity,
                 "stroke-opacity" => PropertyId::StrokeOpacity,
                 "opacity" => PropertyId::Opacity,
@@ -1178,6 +1191,23 @@ fn clamp_computed(value: f32) -> f32 {
     }
 }
 
+// CSS Values 4 §6.1、§6.2。相对字号在继承前折算，百分比保留到 SVG 布局之后。
+fn resolve_dash(
+    value: SvgDashLength,
+    em: f32,
+    rem: f32,
+    viewport: Option<MediaViewport>,
+) -> SvgDashLength {
+    use SvgDashLength as L;
+    match value {
+        L::Em(n) => L::Px(clamp_computed(n * em)),
+        L::Rem(n) => L::Px(clamp_computed(n * rem)),
+        L::Ex(n) => L::Px(clamp_computed(n * em * 0.5)),
+        L::Viewport(n, unit) => viewport.map_or(value, |vp| L::Px(viewport_px(n, unit, vp))),
+        other => other,
+    }
+}
+
 macro_rules! resolve_box_length {
     ($fn_name:ident, $enum:ident) => {
         fn $fn_name(value: $enum, viewport: Option<MediaViewport>, rem_px: f32) -> $enum {
@@ -1252,6 +1282,30 @@ fn resolve_all(
                 Decision::Use(PropertyValue::StrokeMiterlimit(value)),
             ) => {
                 style.svg.stroke_miterlimit = *value;
+            }
+            (PropertyId::StrokeDasharray, Decision::Use(PropertyValue::StrokeDasharray(value))) => {
+                style.svg.stroke_dasharray = match value {
+                    SvgDashArray::Values(items)
+                        if items.iter().any(|v| {
+                            !matches!(v, SvgDashLength::Px(_) | SvgDashLength::Percent(_))
+                        }) =>
+                    {
+                        SvgDashArray::Values(
+                            items
+                                .iter()
+                                .map(|&v| resolve_dash(v, style.font_size, rem_px, viewport))
+                                .collect(),
+                        )
+                    }
+                    other => other.clone(),
+                };
+            }
+            (
+                PropertyId::StrokeDashoffset,
+                Decision::Use(PropertyValue::StrokeDashoffset(value)),
+            ) => {
+                style.svg.stroke_dashoffset =
+                    resolve_dash(*value, style.font_size, rem_px, viewport);
             }
             (PropertyId::FillOpacity, Decision::Use(PropertyValue::Opacity(value))) => {
                 style.svg.fill_opacity = *value;
@@ -1555,6 +1609,13 @@ fn resolve_all(
                     }
                     PropertyId::StrokeMiterlimit => {
                         style.svg.stroke_miterlimit = source.svg.stroke_miterlimit
+                    }
+                    PropertyId::StrokeDasharray => style
+                        .svg
+                        .stroke_dasharray
+                        .clone_from(&source.svg.stroke_dasharray),
+                    PropertyId::StrokeDashoffset => {
+                        style.svg.stroke_dashoffset = source.svg.stroke_dashoffset
                     }
                     PropertyId::FillOpacity => style.svg.fill_opacity = source.svg.fill_opacity,
                     PropertyId::StrokeOpacity => {

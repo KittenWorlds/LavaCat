@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>SVG 内联虚线</title>
+<style>
+  body { margin: 0; background-color: white; color: #163334; font: 16px/24px sans-serif; }
+  #switch { width: 336px; line-height: 42px; text-align: center; color: white; background-color: #115b84; }
+  svg { display: block; margin: 16px 24px; }
+  #sample.trim #top { stroke-dashoffset: 8px; }
+  #sample.trim #third { stroke-dasharray: 4px, 12px; }
+  p { margin: 8px 24px; }
+</style>
+<body>
+<div id="switch">切换虚线偏移和间隔</div>
+<svg id="sample" width="160" height="96" viewBox="0 0 160 96">
+  <rect width="160" height="96" fill="#e2eaf2"/>
+  <g fill="none" stroke="#14776b" stroke-width="8" stroke-dasharray="12 4">
+    <path id="top" d="M8 16H152"/>
+    <path d="M8 36H152" stroke-dashoffset="8"/>
+    <path id="third" d="M8 56H152" stroke-dasharray="8"/>
+    <path d="M8 76H152" stroke="#7b3d9c" stroke-dasharray="0, 16" stroke-linecap="round"/>
+  </g>
+</svg>
+
+<p>第一行和第二行的青色线段相差 8px。第三行的线段和间隔都是 8px，第四行是紫色圆点。</p>
+<p>点击蓝色按钮后，第一行和第二行对齐，第三行变为 4px 线段隔 12px。再点一次恢复。</p>
+<script>
+  document.getElementById("switch").addEventListener("click", function () {
+    const sample = document.getElementById("sample");
+    sample.setAttribute("class", sample.getAttribute("class") === "trim" ? "" : "trim");
+  });
+</script>
+</body>
+</html>

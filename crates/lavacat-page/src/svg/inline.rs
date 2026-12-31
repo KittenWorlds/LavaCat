@@ -2,11 +2,17 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use lavacat_css::{ComputedStyle, DisplayValue, SvgFillRule, SvgLineCap, SvgLineJoin, SvgPaint};
+use lavacat_css::{
+    ComputedStyle, DisplayValue, SvgDashArray, SvgDashLength, SvgFillRule, SvgLineCap, SvgLineJoin,
+    SvgPaint,
+};
 use lavacat_dom::{Document, ElementData, Namespace, NodeId, NodeKind};
 use lavacat_paint::{
     Color, Image, Size,
-    svg::{FillRule, InlineBatch, InlineNode, InlinePaint, LineCap, LineJoin, StrokePaint},
+    svg::{
+        FillRule, InlineBatch, InlineNode, InlinePaint, LineCap, LineJoin, StrokeDashes,
+        StrokePaint, SvgError,
+    },
 };
 
 use crate::pipeline::{Page, to_color};
@@ -46,6 +52,26 @@ impl InlineNode for Element<'_> {
             .map(move |id| Self { id, ..self })
     }
 
+    fn dashes(&self, diagonal: f64) -> Result<StrokeDashes, SvgError> {
+        let svg = &self.styles.get(&self.id).ok_or(SvgError::Invalid)?.svg;
+        let values = match &svg.stroke_dasharray {
+            SvgDashArray::None => return Ok(StrokeDashes::default()),
+            SvgDashArray::OverLimit => return Err(SvgError::Limit),
+            SvgDashArray::Values(values) => values,
+        };
+        let resolve = |length| match length {
+            SvgDashLength::Px(n) => Ok(f64::from(n)),
+            SvgDashLength::Percent(fraction) => Ok(f64::from(fraction) * diagonal),
+            _ => Err(SvgError::Invalid),
+        };
+        let mut lengths = [0.0; 32];
+        let output = lengths.get_mut(..values.len()).ok_or(SvgError::Limit)?;
+        for (slot, &length) in output.iter_mut().zip(values.iter()) {
+            *slot = resolve(length)?;
+        }
+        StrokeDashes::from_lengths(output.iter().copied(), resolve(svg.stroke_dashoffset)?)
+    }
+
     fn paint(&self) -> Option<InlinePaint> {
         let style = self.styles.get(&self.id)?;
         if style.display == DisplayValue::None {
@@ -61,7 +87,7 @@ impl InlineNode for Element<'_> {
             color.a = (f32::from(color.a) * opacity).round() as u8;
             Some(color)
         };
-        let svg = style.svg;
+        let svg = &style.svg;
         let rule = match svg.fill_rule {
             SvgFillRule::EvenOdd => FillRule::EvenOdd,
             SvgFillRule::NonZero => FillRule::NonZero,

@@ -518,7 +518,7 @@ def check_svg_dashes(browser, window):
     address(SITE + "/platform/svg-dashes.html")
     ready(lambda: "SVG 虚线图案" in xdo("getwindowname", window), browser, "SVG-8")
 
-    def painted():
+    def painted(shifted=False):
         data = subprocess.check_output(
             ["import", "-window", window, "-crop", "160x240+24+0", "-depth", "8", "rgb:-"],
             timeout=5,
@@ -533,7 +533,10 @@ def check_svg_dashes(browser, window):
         top = rows.index(pale * 160)
         if top + 96 > len(rows):
             return False
-        for y, pattern in [(16, green*12+pale*4), (36, green*4+pale*4+green*8), (56, green*8+pale*8)]:
+        second = green*4 + pale*4 + green*8
+        first = second if shifted else green*12 + pale*4
+        third = green*4 + pale*12 if shifted else green*8 + pale*8
+        for y, pattern in [(16, first), (36, second), (56, third)]:
             if rows[top+y] != pale*8 + pattern*9 + pale*8:
                 return False
         dots = rows[top+76]
@@ -544,6 +547,18 @@ def check_svg_dashes(browser, window):
     if stats().get("/platform/dashes.svg") != 1:
         raise AssertionError("expected one external dashed SVG request")
     print("SVG-8: inherited dashes, phase, odd repeat and zero-length dots", flush=True)
+
+    # SVG-9. The same rows now come from CSS on an inline subtree.
+    path = "/platform/svg-dashes-inline.html"
+    address(SITE + path)
+    ready(lambda: "SVG 内联虚线" in xdo("getwindowname", window), browser, "SVG-9")
+    for index, shifted in enumerate((False, True, False)):
+        if index:
+            xdo("mousemove", "--window", window, "48", "57", "click", "1")
+        ready(lambda: painted(shifted), browser, f"SVG-9 shifted={shifted}")
+    if stats().get(path) != 1 or stats().get("/platform/dashes.svg") != 1:
+        raise AssertionError("unexpected request while restyling inline SVG")
+    print("SVG-9: inline CSS dashes, offset, list replacement and restore", flush=True)
 
 
 def assert_svg_inert():

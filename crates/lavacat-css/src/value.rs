@@ -50,6 +50,9 @@
 
 use cssparser::{ParseError, Parser, Token, parse_important};
 
+mod dashes;
+pub use dashes::{SvgDashArray, SvgDashLength};
+
 /// 非预乘 sRGB 颜色。
 ///
 /// 对应 CSS Color 4 的 [`<color>`](https://drafts.csswg.org/css-color-4/#color-syntax)
@@ -156,6 +159,10 @@ pub enum PropertyId {
     StrokeLinejoin,
     /// `stroke-miterlimit`。
     StrokeMiterlimit,
+    /// `stroke-dasharray`。
+    StrokeDasharray,
+    /// `stroke-dashoffset`。
+    StrokeDashoffset,
     /// `fill-opacity`。
     FillOpacity,
     /// `stroke-opacity`。
@@ -322,6 +329,8 @@ impl PropertyId {
             PropertyId::StrokeLinecap => "stroke-linecap",
             PropertyId::StrokeLinejoin => "stroke-linejoin",
             PropertyId::StrokeMiterlimit => "stroke-miterlimit",
+            PropertyId::StrokeDasharray => "stroke-dasharray",
+            PropertyId::StrokeDashoffset => "stroke-dashoffset",
             PropertyId::FillOpacity => "fill-opacity",
             PropertyId::StrokeOpacity => "stroke-opacity",
             PropertyId::Opacity => "opacity",
@@ -404,7 +413,7 @@ impl PropertyId {
     /// （CSS Syntax：声明名匹配大小写不敏感）。
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        const ALL: [PropertyId; 84] = [
+        const ALL: [PropertyId; 86] = [
             PropertyId::Display,
             PropertyId::Color,
             PropertyId::Fill,
@@ -414,6 +423,8 @@ impl PropertyId {
             PropertyId::StrokeLinecap,
             PropertyId::StrokeLinejoin,
             PropertyId::StrokeMiterlimit,
+            PropertyId::StrokeDasharray,
+            PropertyId::StrokeDashoffset,
             PropertyId::FillOpacity,
             PropertyId::StrokeOpacity,
             PropertyId::Opacity,
@@ -546,6 +557,10 @@ pub enum PropertyValue {
     StrokeLinejoin(SvgLineJoin),
     /// SVG 的 `stroke-miterlimit`。
     StrokeMiterlimit(f32),
+    /// SVG 2 §13.5.6 的虚线序列。
+    StrokeDasharray(SvgDashArray),
+    /// SVG 2 §13.5.6 的虚线偏移。
+    StrokeDashoffset(SvgDashLength),
     /// `opacity`、`fill-opacity` 或 `stroke-opacity`，范围为 0..=1。
     Opacity(f32),
     /// `font-size` 值。
@@ -1472,6 +1487,8 @@ fn parse_property_value(property: PropertyId, input: &mut Parser<'_>) -> Result<
         PropertyId::StrokeLinejoin => {
             parse_stroke_linejoin(input).map(PropertyValue::StrokeLinejoin)
         }
+        PropertyId::StrokeDasharray => dashes::array(input).map(PropertyValue::StrokeDasharray),
+        PropertyId::StrokeDashoffset => dashes::offset(input).map(PropertyValue::StrokeDashoffset),
         PropertyId::StrokeMiterlimit => {
             parse_stroke_miterlimit(input).map(PropertyValue::StrokeMiterlimit)
         }

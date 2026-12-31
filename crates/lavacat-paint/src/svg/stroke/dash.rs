@@ -6,14 +6,49 @@ use crate::svg::{SvgError, append, checked_point, geometry};
 
 const MAX_DASH_VALUES: usize = 32;
 
+/// SVG 2 §13.5.6。已在当前 SVG 用户坐标系中求值的有界虚线序列。
 #[derive(Clone, Copy, Default)]
-pub(in crate::svg) struct Dashes {
+pub struct Dashes {
     lengths: [f64; MAX_DASH_VALUES],
     count: usize,
     offset: f64,
 }
 
 impl Dashes {
+    /// SVG 2 §13.5.6。交替长度与有符号偏移。空列表或全零列表产生实线。
+    ///
+    /// # Errors
+    /// 负长度返回 [`SvgError::Invalid`]，非有限值、超出坐标范围或多于 32 项
+    /// 时返回 [`SvgError::Limit`]。
+    pub fn from_lengths(
+        lengths: impl IntoIterator<Item = f64>,
+        offset: f64,
+    ) -> Result<Self, SvgError> {
+        let check = |value: f64| {
+            if value.is_finite() && value.abs() <= crate::svg::MAX_COORD {
+                Ok(value)
+            } else {
+                Err(SvgError::Limit)
+            }
+        };
+        let mut result = Self {
+            offset: check(offset)?,
+            ..Self::default()
+        };
+        for length in lengths {
+            let value = check(length)?;
+            if value < 0.0 {
+                return Err(SvgError::Invalid);
+            }
+            *result
+                .lengths
+                .get_mut(result.count)
+                .ok_or(SvgError::Limit)? = value;
+            result.count += 1;
+        }
+        Ok(result)
+    }
+
     pub(in crate::svg) fn inherit(
         &mut self,
         array: Option<&str>,
@@ -139,4 +174,32 @@ fn control_length(path: &[PathEl]) -> f64 {
         }
     }
     length
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_pattern_limits_match_document_geometry() {
+        assert!(Dashes::from_lengths([0.0; 32], -16384.0).is_ok());
+        assert!(matches!(
+            Dashes::from_lengths(std::iter::repeat(0.0), 0.0),
+            Err(SvgError::Limit)
+        ));
+        assert!(matches!(
+            Dashes::from_lengths([-0.1], 0.0),
+            Err(SvgError::Invalid)
+        ));
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 16385.0] {
+            assert!(matches!(
+                Dashes::from_lengths([value], 0.0),
+                Err(SvgError::Limit)
+            ));
+            assert!(matches!(
+                Dashes::from_lengths([1.0], value),
+                Err(SvgError::Limit)
+            ));
+        }
+    }
 }

@@ -2,7 +2,7 @@
 
 mod caps;
 mod dash;
-pub(super) use dash::Dashes;
+pub use dash::Dashes;
 
 use vello_cpu::kurbo::{Cap, Join, Stroke};
 

@@ -569,7 +569,7 @@ fn svg_stroke_geometry_wpt() {
                 Default::default(),
             );
             let target = find(&document, "id", "target");
-            let svg = compute_document_styles(&document, &[], None)[&target].svg;
+            let svg = &compute_document_styles(&document, &[], None)[&target].svg;
             let actual = match property {
                 "stroke-linecap" => PropertyValue::StrokeLinecap(svg.stroke_linecap),
                 "stroke-linejoin" => PropertyValue::StrokeLinejoin(svg.stroke_linejoin),
@@ -582,4 +582,113 @@ fn svg_stroke_geometry_wpt() {
     }
     assert_eq!(counts, [7, 12, 10]);
     eprintln!("SVG stroke geometry native 29/29");
+}
+
+// SVG 2 §13.5.6. Keep all upstream calls pinned, including the current calc() gaps.
+// CSSOM serialization and script execution are outside these native checks.
+#[test]
+fn svg_css_dashes_wpt() {
+    use lavacat_css::{SvgDashArray, SvgDashLength, parse_inline_style};
+    fn check(length: SvgDashLength, expected: &str) {
+        let (actual, number) = match length {
+            SvgDashLength::Px(x) => (x, expected.strip_suffix("px").unwrap()),
+            SvgDashLength::Percent(fraction) => {
+                (fraction * 100.0, expected.strip_suffix('%').unwrap())
+            }
+            other => panic!("unresolved computed length {other:?}"),
+        };
+        let target = number.parse::<f32>().unwrap();
+        assert!(
+            (actual - target).abs() <= target.abs().max(1.0) * 1e-6,
+            "{actual} != {expected}"
+        );
+    }
+    let mut counts = [0; 4];
+    for (name, sha256) in [
+        (
+            "stroke-dasharray-computed",
+            "dc98252321f69fc9c5c5c680b3649cf6d22a0c700a5283aa2738c7ae1a3eb34e",
+        ),
+        (
+            "stroke-dasharray-invalid",
+            "7b07a1c1a3efb3c1da04bc4f697a0e94211e3c9e7e6e3e5762d43d8aa2fe0d2e",
+        ),
+        (
+            "stroke-dasharray-valid",
+            "8a870338440fef6501502fe5d3811dc604132500e4138a51394f21ea8d8a9406",
+        ),
+        (
+            "stroke-dashoffset-computed",
+            "757d4ae799df9ba960912907a182ff646f5d889bda9b7e9c50ba856a5e2b3a89",
+        ),
+        (
+            "stroke-dashoffset-invalid",
+            "09c3958bacc928138c562ede8cc4374fd1dd0bb43aee016919ae909bbab30f55",
+        ),
+        (
+            "stroke-dashoffset-valid",
+            "e8fb1ac187084c9815dd3fc851bfdacf37d8b855e3c6020a72a1089b46a5456e",
+        ),
+    ] {
+        let source = pinned_source(&format!("svg/painting/parsing/{name}.svg"), sha256);
+        let (property, kind) = name.rsplit_once('-').unwrap();
+        let prefix = format!("test_{kind}_value(\"{property}\", \"");
+        for call in source
+            .lines()
+            .map(str::trim)
+            .filter(|s| s.starts_with("test_"))
+        {
+            let mut args = call.strip_prefix(&prefix).unwrap().split('"');
+            let value = args.next().unwrap();
+            let css = format!("{property}: {value}");
+            let declarations = parse_inline_style(&css);
+            if kind == "invalid" {
+                assert!(declarations.is_empty(), "{call}");
+                counts[0] += 1;
+                continue;
+            }
+            if value.starts_with("calc(") {
+                assert!(
+                    declarations.is_empty(),
+                    "update the calc() baseline for {call}"
+                );
+                counts[3] += 1;
+                continue;
+            }
+            assert_eq!(declarations.len(), 1, "{call}");
+            assert_eq!(declarations[0].property.as_str(), property);
+            if kind == "valid" {
+                counts[1] += 1;
+                continue;
+            }
+            assert_eq!(kind, "computed");
+            let expected = args.nth(1).unwrap_or(value);
+            let document = parse_document(
+                &format!("<svg {property}='7'><g id='target' style='font-size:40px;{css}'/></svg>"),
+                Default::default(),
+            );
+            let target = find(&document, "id", "target");
+            let svg = &compute_document_styles(&document, &[], None)[&target].svg;
+            match property {
+                "stroke-dashoffset" => check(svg.stroke_dashoffset, expected),
+                "stroke-dasharray" if expected == "none" => {
+                    assert_eq!(svg.stroke_dasharray, SvgDashArray::None)
+                }
+                "stroke-dasharray" => {
+                    let SvgDashArray::Values(ref values) = svg.stroke_dasharray else {
+                        panic!("{call}")
+                    };
+                    let tokens: Vec<_> = expected.split(", ").collect();
+                    assert_eq!(values.len(), tokens.len(), "{call}");
+                    for (&actual, token) in values.iter().zip(tokens) {
+                        check(actual, token);
+                    }
+                }
+                _ => unreachable!(),
+            }
+            counts[2] += 1;
+        }
+    }
+    assert_eq!(counts, [14, 11, 14, 14]);
+    eprintln!("SVG CSS dashes native 39/53 (14 unsupported calc() values)");
 }

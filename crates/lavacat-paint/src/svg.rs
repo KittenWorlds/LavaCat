@@ -6,7 +6,7 @@
 mod document;
 mod geometry;
 mod stroke;
-pub use stroke::{LineCap, LineJoin, StrokePaint};
+pub use stroke::{Dashes as StrokeDashes, LineCap, LineJoin, StrokePaint};
 
 pub use document::{InlineBatch, InlineNode, InlinePaint, SvgDocument, view_box_dimensions};
 

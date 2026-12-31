@@ -324,3 +324,71 @@ fn inherited_stroke_limit_rejects_only_the_oversize_inline_image() {
     assert_eq!(images[0].pixel(7, 10), Some([0, 0, 255, 255]));
     assert_eq!(images[0].pixel(6, 6), Some([0; 4]));
 }
+
+#[test]
+fn css_dash_percentages_resolve_against_the_view_box_diagonal() {
+    let images = render_inline(
+        "<svg width='80' height='80' viewBox='0 0 40 40' stroke='red' stroke-width='2' stroke-dasharray='10% 10%'><path d='M0 4H40'/><path id='second' d='M0 12H40'/></svg>",
+        "svg { display:block } #second { stroke-dashoffset:4px }",
+    );
+    assert_eq!(images.len(), 1);
+    let img = &images[0];
+    for x in 0..80 {
+        let on = x % 16 < 8;
+        assert_eq!(
+            img.pixel(x, 8),
+            Some(if on { [255, 0, 0, 255] } else { [0; 4] }),
+            "x={x}"
+        );
+        assert_eq!(
+            img.pixel(x, 24),
+            Some(if !on { [255, 0, 0, 255] } else { [0; 4] }),
+            "x={x}"
+        );
+    }
+}
+
+#[test]
+fn css_dash_offset_uses_the_normalized_diagonal_without_a_view_box() {
+    let images = render_inline(
+        "<svg width='56' height='8' stroke='blue' stroke-width='2'><path d='M0 4H56'/></svg>",
+        "path { stroke-dasharray:10%; stroke-dashoffset:-10% }",
+    );
+    assert_eq!(images.len(), 1);
+    for x in 0..56 {
+        let expected = if x % 8 < 4 { [0; 4] } else { [0, 0, 255, 255] };
+        assert_eq!(images[0].pixel(x, 4), Some(expected), "x={x}");
+    }
+}
+
+#[test]
+fn css_dash_budgets_fail_atomically_and_preserve_unaffected_siblings() {
+    let many = "1 ".repeat(33);
+    let repeated = "<path d='M0 4H120'/>".repeat(18);
+    for (values, path) in [
+        (many.as_str(), "<path d='M0 4H120'/>"),
+        ("0.00001 0.00001", "<path d='M0 4H120'/>"),
+        ("16385 1", "<path d='M0 4H120'/>"),
+        ("1 1; stroke-dashoffset:-16385", "<path d='M0 4H120'/>"),
+        ("0.5 0.5", repeated.as_str()),
+    ] {
+        let html = format!(
+            "<svg width='120' height='10'><rect width='120' height='10' fill='red'/><g stroke='blue' style='stroke-dasharray:{values}'>{path}</g></svg><svg width='12' height='8'><rect width='12' height='8' fill='lime'/></svg>"
+        );
+        let icons = render_inline(&html, "svg {display:block}");
+        assert_eq!(icons.len(), 1, "{values}");
+        assert_eq!(icons[0].pixel(4, 4), Some([0, 255, 0, 255]));
+    }
+}
+
+#[test]
+fn css_dash_limits_ignore_inactive_strokes_and_unused_inherited_values() {
+    let html = format!(
+        "<svg width='16' height='8' stroke-dasharray='{}'><rect width='16' height='8' fill='red'/><g stroke='blue'><path stroke-width='0' d='M0 2H16'/><path stroke-opacity='0' d='M0 4H16'/><path d='M0 6H16' stroke-width='2' stroke-dasharray='0 0'/></g></svg>",
+        "1 ".repeat(33)
+    );
+    let images = render_inline(&html, "");
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].pixel(8, 2), Some([255, 0, 0, 255]));
+    assert_eq!(images[0].pixel(9, 6), Some([0, 0, 255, 255]));
+}

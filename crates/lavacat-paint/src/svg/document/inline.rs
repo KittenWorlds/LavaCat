@@ -12,7 +12,7 @@ use super::{
 pub struct InlinePaint {
     /// 填充颜色和内部判定规则。无填充时为 None。
     pub fill: Option<(Color, FillRule)>,
-    /// 实线描边的颜色、宽度和几何样式。
+    /// 描边的颜色、宽度和几何样式。
     pub stroke: Option<StrokePaint>,
     /// 组或单个元素的不透明度，必须在 0 到 1 之间。
     pub opacity: f32,
@@ -29,6 +29,13 @@ pub trait InlineNode: Copy {
     fn children(self) -> impl Iterator<Item = Self>;
     /// display:none 或无计算样式时返回 None 并跳过子树。
     fn paint(&self) -> Option<InlinePaint>;
+    /// SVG 2 §13.5.6。使用归一化对角线解析百分比。默认产生实线。
+    ///
+    /// # Errors
+    /// 使用值无效或超限时返回 [`SvgError`]，整张图像回退。
+    fn dashes(&self, _normalized_diagonal: f64) -> Result<super::Dashes, SvgError> {
+        Ok(super::Dashes::default())
+    }
 }
 
 /// 一次页面场景构建中的 SVG 2 静态绘制预算。各图像均使用独立坐标和图层栈。
@@ -63,6 +70,7 @@ impl InlineBatch {
         let mut tree = Tree {
             batch: self,
             size,
+            diagonal: 0.0,
             nodes: 0,
             elements: 0,
             attributes: 0,
@@ -82,6 +90,7 @@ impl InlineBatch {
 struct Tree<'a> {
     batch: &'a mut InlineBatch,
     size: Size,
+    diagonal: f64,
     nodes: u32,
     elements: usize,
     attributes: usize,
@@ -149,8 +158,10 @@ impl Tree<'_> {
                 .find_map(|(name, value)| (name == key).then_some(value))
         };
         let parent = if root {
-            Viewport::inline(self.size, attr("viewBox"), attr("preserveAspectRatio"))?
-                .transform(self.size)
+            let viewport =
+                Viewport::inline(self.size, attr("viewBox"), attr("preserveAspectRatio"))?;
+            self.diagonal = viewport.normalized_diagonal(self.size);
+            viewport.transform(self.size)
         } else {
             parent
         };
@@ -172,18 +183,18 @@ impl Tree<'_> {
             };
             Some(shape)
         };
-        builder.emit(
-            geometry,
-            transform,
-            paint,
-            &super::Dashes::default(),
-            |builder| {
-                for child in node.children() {
-                    self.visit(builder, child, transform, depth + 1)?;
-                }
-                Ok(())
-            },
-        )
+        let dashes =
+            if geometry.is_some() && paint.stroke.is_some_and(|s| s.width > 0.0 && s.color.a > 0) {
+                node.dashes(self.diagonal)?
+            } else {
+                super::Dashes::default()
+            };
+        builder.emit(geometry, transform, paint, &dashes, |builder| {
+            for child in node.children() {
+                self.visit(builder, child, transform, depth + 1)?;
+            }
+            Ok(())
+        })
     }
 }
 

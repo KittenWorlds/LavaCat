@@ -23,6 +23,14 @@ cargo test --locked -p lavacat-jsrunner --features process-tests --test platform
 六项必须全部通过，独立输出 `SVG fill-rule native 6/6`。这里不执行外部脚本，
 不验证 CSSOM 序列化、XML 页面加载或像素，不并入下方的 63 项基线。
 
+## SVG 虚线的独立原生断言
+
+`svg_css_dashes_wpt` 读取同一提交下的六份 `svg/painting/parsing/stroke-dash*.svg`。
+逐文件校验 SHA-256 并逐条读取 53 个调用。目前通过 39 项，含 14 项非法值拒绝、
+11 项合法值接受、14 项计算值检查。另有 8 项合法值与 6 项计算值需要支持
+`calc()`。这些已知差异逐条锁定，不能计为通过。未执行外部脚本或比较 CSSOM
+序列化，结果与 63 项门禁分开记录。
+
 ## SVG 描边样式的独立原生断言
 
 `svg_stroke_geometry_wpt` 从相同版本的九份 `svg/painting/parsing/stroke-*.svg`

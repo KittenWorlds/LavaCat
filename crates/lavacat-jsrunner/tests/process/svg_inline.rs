@@ -111,3 +111,60 @@ fn stroke_geometry_restyles_and_recovers_with_both_engines() {
         runner.terminate();
     }
 }
+
+fn check_dashes(frame: &LayoutFrame, trimmed: bool) {
+    let scene = frame.scene_for_band(0., 900., |_| None);
+    let mut images = scene.commands.iter().filter_map(|cmd| match cmd {
+        Command::DrawImage { image, .. } => Some(&scene.images[*image]),
+        _ => None,
+    });
+    let image = images.next().unwrap();
+    assert!(images.next().is_none());
+    assert_eq!((image.width, image.height), (160, 96));
+    let pale = [226, 234, 242, 255];
+    for x in 8..152 {
+        let phase = (x - 8) % 16;
+        for (y, on) in [
+            (16, (phase + if trimmed { 8 } else { 0 }) % 16 < 12),
+            (36, (phase + 8) % 16 < 12),
+            (56, phase < if trimmed { 4 } else { 8 }),
+        ] {
+            assert_eq!(
+                image.pixel(x, y),
+                Some(if on { GREEN } else { pale }),
+                "({x},{y}) trimmed={trimmed}"
+            );
+        }
+    }
+    for (x, expected) in [
+        (8, PURPLE),
+        (16, pale),
+        (24, PURPLE),
+        (136, PURPLE),
+        (144, pale),
+    ] {
+        assert_eq!(image.pixel(x, 76), Some(expected), "x={x}");
+    }
+}
+
+#[test]
+fn css_dashes_restyle_and_recover_with_both_engines() {
+    let html = include_str!("../../../../tools/acceptance/pages/platform/svg-dashes-inline.html");
+    for engine in [executable(), env!("CARGO_BIN_EXE_lavacat-jsrunner-boa")] {
+        let mut runner = launch(engine, 15);
+        let opened = runner.open_page(nav(html)).unwrap();
+        assert_eq!(opened.effects.title.as_deref(), Some("SVG 内联虚线"));
+        assert_eq!(opened.effects.script_errors, 0);
+        let initial = opened.frame.unwrap();
+        check_dashes(&initial, false);
+        let click = runner
+            .turn(vec![pointer(PointerPhase::Down), pointer(PointerPhase::Up)])
+            .unwrap();
+        assert_eq!(click.effects.script_errors, 0);
+        check_dashes(&click.frame.unwrap(), true);
+        check_dashes(&initial, false);
+        runner.terminate();
+        check_dashes(&runner.recover_page().unwrap().frame.unwrap(), true);
+        runner.terminate();
+    }
+}

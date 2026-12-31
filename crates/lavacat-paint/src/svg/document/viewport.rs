@@ -106,6 +106,14 @@ impl Viewport {
         })
     }
 
+    // SVG 2 §8.9。使用当前用户坐标系，之后的 viewBox 变换仅作用一次。
+    pub(super) fn normalized_diagonal(&self, size: Size) -> f64 {
+        let [_, _, width, height] =
+            self.view_box
+                .unwrap_or([0.0, 0.0, f64::from(size.width), f64::from(size.height)]);
+        width.hypot(height) * std::f64::consts::FRAC_1_SQRT_2
+    }
+
     pub fn transform(&self, size: Size) -> Affine {
         // 未设置 viewBox 时，用户单位等于传入的具体视口中的 CSS px。
         let Some([x, y, w, h]) = self.view_box else {

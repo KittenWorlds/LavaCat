@@ -97,6 +97,8 @@ fn svg_paints_inherit_as_keywords_but_group_opacity_does_not() {
             stroke_linecap: SvgLineCap::Butt,
             stroke_linejoin: SvgLineJoin::Miter,
             stroke_miterlimit: 4.0,
+            stroke_dasharray: SvgDashArray::None,
+            stroke_dashoffset: SvgDashLength::Px(0.0),
             fill_rule: SvgFillRule::EvenOdd,
             fill_opacity: 0.75,
             stroke_opacity: 0.5,
@@ -269,4 +271,115 @@ fn svg_stroke_inheritance_priority_initial_and_keyword_case() {
     assert_eq!(path.stroke_linecap, SvgLineCap::Round);
     assert_eq!(path.stroke_linejoin, SvgLineJoin::Round);
     assert_eq!(path.stroke_miterlimit, 3.5);
+}
+
+#[test]
+fn css_dash_properties_accept_mixed_separators_and_reject_negative_items() {
+    let parsed = parse_inline_style("stroke-dasharray: 5, 2 10%; stroke-dashoffset: -4px");
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].property.as_str(), "stroke-dasharray");
+    assert_eq!(parsed[1].property.as_str(), "stroke-dashoffset");
+    assert!(parse_inline_style("stroke-dasharray: 5, -2; stroke-dashoffset:4px 5px").is_empty());
+}
+
+#[test]
+fn svg_dashes_resolve_once_before_inheritance_and_keep_percentages() {
+    use SvgDashLength::{Percent, Px};
+    let doc =
+        build_document("<svg stroke-dasharray='2' stroke-dashoffset='-10%'><g><path/></g></svg>");
+    let sheet = Stylesheet::parse(
+        "html { font-size:20px } g { stroke-dasharray:1em, .5rem 1ex 2vmin 2vmax 10% !important; font-size:30px; stroke-dasharray:none } path { font-size:5px; stroke-dasharray:inherit; stroke-dashoffset:unset }",
+    );
+    let styles = compute_document_styles_in(
+        &doc,
+        &[&sheet],
+        None,
+        Some(MediaViewport {
+            width: 800.0,
+            height: 600.0,
+        }),
+    );
+    let svg = &styles[&find_first_by_name(&doc, "path").unwrap()].svg;
+    assert_eq!(
+        svg.stroke_dasharray,
+        SvgDashArray::Values([Px(30.), Px(10.), Px(15.), Px(12.), Px(16.), Percent(0.1)].into())
+    );
+    assert_eq!(svg.stroke_dashoffset, Percent(-0.1));
+    let html = "<svg stroke-dasharray='4' stroke-dashoffset='2'><path stroke-dasharray='1 !important'/></svg>";
+    assert_eq!(
+        style(
+            html,
+            "path",
+            "path {stroke-dasharray:initial;stroke-dashoffset:initial}"
+        )
+        .svg,
+        SvgStyle::default()
+    );
+    assert_eq!(
+        style(html, "path", "").svg.stroke_dasharray,
+        SvgDashArray::Values([Px(4.)].into())
+    );
+    assert_eq!(
+        style(
+            html,
+            "path",
+            "path {stroke-dasharray: none; stroke-dashoffset: -.25em}"
+        )
+        .svg
+        .stroke_dashoffset,
+        Px(-4.)
+    );
+}
+
+#[test]
+fn svg_dashes_keep_invalid_declarations_distinct_from_limit_failures() {
+    for invalid in [
+        "",
+        ",2",
+        "2,",
+        "2,,3",
+        "2, !important",
+        "2+3",
+        "2px+3%",
+        "3/**/6",
+        "4 none",
+        "-3%",
+        "-2em",
+        "1e999px",
+        "1vh / 2",
+        "1turn",
+        "2 !oops",
+    ] {
+        assert!(
+            parse_inline_style(&format!("stroke-dasharray:{invalid}")).is_empty(),
+            "{invalid}"
+        );
+    }
+    let limit = "2 ".repeat(32);
+    let dash = |value: &str| {
+        style(
+            "<svg stroke-dasharray='3'/>",
+            "svg",
+            &format!("svg {{stroke-dasharray:{value}}}"),
+        )
+        .svg
+        .stroke_dasharray
+    };
+    assert!(matches!(dash(&limit), SvgDashArray::Values(items) if items.len()==32));
+    assert_eq!(dash(&format!("{limit}1")), SvgDashArray::OverLimit);
+    assert_eq!(
+        dash(&format!("{limit}1 -1")),
+        SvgDashArray::Values([SvgDashLength::Px(3.)].into())
+    );
+    assert_eq!(
+        dash("1px, 2px/**/ 3 !important"),
+        SvgDashArray::Values(
+            [
+                SvgDashLength::Px(1.),
+                SvgDashLength::Px(2.),
+                SvgDashLength::Px(3.)
+            ]
+            .into()
+        )
+    );
 }
